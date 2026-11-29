@@ -39,8 +39,9 @@ from glq import fit
 from glq.supervisor import (DEFAULT_GPU_MEMORY_UTILIZATION,
                             DEFAULT_MAX_MODEL_LEN, DEFAULT_MAX_NUM_SEQS,
                             DEFAULT_READY_TIMEOUT,
-                            VllmSupervisor)
-from glq.tooling import dspark_drafter, reasoning_serve_args, role_serve_args
+                            VllmSupervisor, _compute_cap)
+from glq.tooling import (dspark_drafter, reasoning_serve_args, role_serve_args,
+                         serving_gpus, unsupported_gpu)
 from glq.tooling import recommended_sampling as _recommended_sampling
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000/v1"
@@ -856,6 +857,15 @@ def main(argv=None) -> int:
               f"       (glq itself does not need {'it' if len(missing) == 1 else 'them'}; "
               f"they ship as an extra so a serving-only install stays small.)")
         return 3
+
+    # A family whose vLLM plugin serves only some GPUs (Kolibri 1.1: compute capability 9.0
+    # or 10.x) is refused here, as in glq-code: the plugin raises at model load, after the
+    # download. Only when serving; an attached server is somebody else's.
+    if args.serve and serving_gpus(args.model or ""):
+        _gpu_err = unsupported_gpu(args.model, _compute_cap())
+        if _gpu_err:
+            print(f"error: {_gpu_err}", file=sys.stderr)
+            return 2
 
     # Declared host-offloadable bytes: the supervisor sizes the pool and window from
     # what actually lands in VRAM, and turns PLE offload on for a checkpoint that

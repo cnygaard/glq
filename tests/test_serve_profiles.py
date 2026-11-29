@@ -51,6 +51,9 @@ IDS = [
     "xv0y5ncu/Kolibri-1-GLQ-trellis-3inst-3bpw",
     "Aleph-Alpha/Kolibri-1",
     "someorg/Kolibri-2-Preview",
+    # Kolibri 1.1: its own line (`kolibri-1` is a substring of its name)
+    "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw",
+    "Aleph-Alpha/Kolibri-1.1",
     # Nemotron 3.5 and its neighbours
     "xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
@@ -90,6 +93,7 @@ LOCAL = {
     "q27-copy": {"model_type": "qwen3_5", "architectures": ["Qwen3_5ForConditionalGeneration"]},
     "g4-local": {"model_type": "gemma4", "architectures": ["Gemma4ForConditionalGeneration"]},
     "liquid-box-copy": {"model_type": "lfm2_moe", "architectures": ["Lfm2MoeForCausalLM"]},
+    "k11-box-copy": {"model_type": "kolibri1_1", "architectures": ["Kolibri1_1ForCausalLM"]},
     "my-nemotron-build": None,
     "plain-build": None,
     "broken-config": "{not json",
@@ -128,6 +132,8 @@ def _snapshot(model_id: str, templates_dir: Path) -> dict:
         "text_only_serve_args": T.text_only_serve_args(model_id),
         "reasoning_serve_args": T.reasoning_serve_args(model_id),
         "required_plugin": T.required_plugin(model_id),
+        "plugin_vllm": T.plugin_vllm(model_id),
+        "serving_gpus": T.serving_gpus(model_id),
         "dspark_drafter": T.dspark_drafter(model_id),
         "sampling_serve_args": T.sampling_serve_args(model_id),
         "recommended_sampling": T.recommended_sampling(model_id),
@@ -183,6 +189,15 @@ def test_every_profile_is_reached_by_its_own_first_key():
     from glq.tooling import PROFILES, profile_for
     for p in PROFILES:
         assert profile_for(_name_for_key(p.match[0]), "arch") is p, p.family
+
+
+def test_every_plugin_names_the_vllm_it_pins():
+    """glq-code's missing-plugin refusal prints the pin; a plugin without one would print
+    "None" where the user needs the version."""
+    from glq.tooling import PROFILES
+    for p in PROFILES:
+        if p.plugin:
+            assert p.plugin_vllm, p.family
 
 
 def test_family_names_are_unique():

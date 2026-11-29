@@ -35,9 +35,11 @@ from glq.installer.discovery import DiscoveryError, cached_discover
 from glq.installer.prompt import open_tty, select_model
 from glq.installer.recommend import PREFERRED_FAMILIES
 from glq.supervisor import (DEFAULT_READY_TIMEOUT,
-                            WINDOW_OFFLOAD_MAX_EXTRA_GIB, VllmSupervisor)
+                            WINDOW_OFFLOAD_MAX_EXTRA_GIB, VllmSupervisor,
+                            _compute_cap)
 from glq.tooling import (ensure_gemma4_template, pi_adapter, pi_model_fields,
-                         required_plugin, role_serve_args)
+                         plugin_vllm, required_plugin, role_serve_args,
+                         serving_gpus, unsupported_gpu)
 
 #: The window a coding session falls back to when the card cannot be sized — a CPU box, or
 #: a `--model` whose config we could not read. A coding agent carries file contents, diffs
@@ -204,11 +206,21 @@ def _pick_model(cfg, *, current=None):
     # plugin that family needs. Offering an entry the guard below would immediately refuse
     # is the same inconsistency this filter exists to prevent — a menu that lies. Latent
     # rather than active today, since no Kolibri build is in the start-here collection.
+    # A family that serves on some GPUs only (Kolibri 1.1) is a third half, for the same reason.
+    _cap = []
+
+    def _gpu_ok(rid):
+        if not serving_gpus(rid):
+            return True
+        if not _cap:
+            _cap.append(_compute_cap())
+        return unsupported_gpu(rid, _cap[0]) is None
+
     def _servable(rid):
         if role_serve_args(rid, "code") is None:
             return False
         plug = required_plugin(rid)
-        return plug is None or _plugin_installed(plug[0])
+        return (plug is None or _plugin_installed(plug[0])) and _gpu_ok(rid)
 
     offerable = [c for c in checkpoints if _servable(c.repo_id)]
     if not offerable:
@@ -367,21 +379,33 @@ def main(argv=None) -> int:
     _plugin = required_plugin(args.model)
     if _plugin is not None and not _plugin_installed(_plugin[0]):
         _mod, _pip = _plugin
+        _pin = plugin_vllm(args.model)
         # Comment column derived from the longer command, so the two lines stay aligned
         # whatever the pip string is — a hardcoded pad drifts the moment it changes.
-        _cmds = [(_pip, "also installs the vLLM it supports (0.29.x)"),
+        _cmds = [(_pip, f"also installs the vLLM it supports ({_pin})"),
                  ("pip install glq", "kernels only; does not move vLLM")]
         _w = max(len(c) for c, _ in _cmds)
         _lines = "\n".join(f"  {c.ljust(_w)}   # {note}" for c, note in _cmds)
+        _parser = (tool_args[tool_args.index("--tool-call-parser") + 1]
+                   if "--tool-call-parser" in tool_args else "family's")
         print(f"error: {args.model} needs a vLLM plugin that is not installed.\n"
-              f"       vLLM has no built-in Kolibri1ForCausalLM, and the kolibri1 tool and\n"
-              f"       reasoning parsers are registered by the plugin rather than by vLLM.\n"
+              f"       vLLM has no built-in implementation of this model, and the {_parser}\n"
+              f"       tool and reasoning parsers are registered by the plugin, not by vLLM.\n"
               f"\n{_lines}\n\n"
-              f"       That order matters: the `glq[vllm]` extra would pull a vLLM newer\n"
-              f"       than the plugin's >=0.29.0,<0.30.0 pin allows.\n"
+              f"       That order matters: the `glq[vllm]` extra could pull a vLLM outside\n"
+              f"       the plugin's {_pin} pin.\n"
               f"       Installed now: vllm {_installed_vllm() or 'not found'}.",
               file=sys.stderr)
         return 2
+
+    # A family whose plugin serves only some GPUs (Kolibri 1.1: compute capability 9.0 or
+    # 10.x). The plugin raises at model load, after the download; this asks nvidia-smi first.
+    # Only when serving: an attached server is somebody else's to have started.
+    if args.serve and serving_gpus(args.model):
+        _gpu_err = unsupported_gpu(args.model, _compute_cap())
+        if _gpu_err:
+            print(f"error: {_gpu_err}", file=sys.stderr)
+            return 2
 
     # Declared host-offloadable bytes: the supervisor sizes the pool and window from
     # what actually lands in VRAM, and turns PLE offload on for a checkpoint that

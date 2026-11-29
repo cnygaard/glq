@@ -35,6 +35,7 @@ read programmatically and copied around.
 | `kolibri_1_bf16.json` | [`Aleph-Alpha/Kolibri-1-BF16`](https://huggingface.co/Aleph-Alpha/Kolibri-1-BF16) | [apache-2.0](https://huggingface.co/Aleph-Alpha/Kolibri-1-BF16/blob/main/LICENSE) |
 | `nemotron_3_5_super_vl_120b_a12b.json` | [`nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) | [openmdw-1.1](https://openmdw.ai/license/1-1/) |
 | `glm_5_3_flash_bf16.json` | [`zai-org/GLM-5.3-Flash-BF16`](https://huggingface.co/zai-org/GLM-5.3-Flash-BF16) | [mit](https://huggingface.co/zai-org/GLM-5.3-Flash-BF16/blob/main/LICENSE) |
+| `kolibri_1_1.json` | [`Aleph-Alpha/Kolibri-1.1`](https://huggingface.co/Aleph-Alpha/Kolibri-1.1) | [apache-2.0](https://huggingface.co/Aleph-Alpha/Kolibri-1.1/blob/main/LICENSE) |
 
 **The licences differ, and the Qwen one is not Apache 2.0.** It is a custom licence with its
 own notice requirement and a restriction on operating model-as-a-service businesses. Assuming

@@ -150,6 +150,26 @@ def test_the_run_key_is_derived_from_the_checkpoints_own_settings(tmp_path):
         seqlen=2048, variant="3inst", sd_prefix=PREFIX, version="0.8.26", bpw_map=None)
 
 
+def test_the_derived_key_follows_the_recorded_corpus(tmp_path):
+    """A checkpoint calibrated on German + English Wikipedia records it in
+    quantize_config.json, and the resuming run's key must hash it the same way."""
+    from glq.resume import compute_run_key, derive_run_key
+    src = tmp_path / "ckpt"
+    src.mkdir()
+    _write_checkpoint(str(src))
+    _write_configs(str(src))
+    qc_path = os.path.join(str(src), "quantize_config.json")
+    with open(qc_path) as f:
+        qc = json.load(f)
+    qc["calib_corpus"] = "wikipedia-de-en"
+    with open(qc_path, "w") as f:
+        json.dump(qc, f)
+    assert derive_run_key(str(src), version="0.8.26") == compute_run_key(
+        model="Qwen/Qwen3.8-Flash-Next", codebook="trellis", bpw=3, nsamples=128,
+        seqlen=2048, variant="3inst", sd_prefix=PREFIX, version="0.8.26", bpw_map=None,
+        calib_corpus="wikipedia-de-en")
+
+
 def test_a_fractional_bpw_checkpoint_is_refused(tmp_path):
     """Mixed-precision bpw comes from the sensitivity allocator, and `compute_run_key` hashes
     the *input* map — which the checkpoint does not record, only the resulting per-layer

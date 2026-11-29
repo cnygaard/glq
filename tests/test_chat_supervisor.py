@@ -2262,3 +2262,32 @@ def test_swap_saves_the_same_configuration(monkeypatch):
     chat, events, _, _ = _run_chat(monkeypatch, [], **{**_KOLIBRI, "swap_gib": 64.0})
     assert chat.main(["--model", "org/kolibri"]) == 0
     assert events == ["start", "build_ui", "launch", "stop"]
+
+
+# ---- Kolibri 1.1 serves on H100 / B200-class GPUs only ---------------------------------------
+#
+# aleph-alpha-inference 2.0.0 refuses any other GPU when Kolibri1_1ForCausalLM loads; glq-chat
+# says so before the supervisor starts, as glq-code does.
+
+def test_glq_chat_refuses_kolibri_1_1_off_h100_and_b200(monkeypatch, capsys):
+    chat, events, made, _ = _run_chat(monkeypatch, [])
+    monkeypatch.setattr(chat, "_compute_cap", lambda: "12.0")
+    assert chat.main(["--model", "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw"]) == 2
+    assert events == [] and made == []
+    out = capsys.readouterr()
+    assert "H100" in out.err and "12.0" in out.err, out
+
+
+def test_glq_chat_serves_kolibri_1_1_on_an_h100(monkeypatch):
+    chat, events, _, _ = _run_chat(monkeypatch, [])
+    monkeypatch.setattr(chat, "_compute_cap", lambda: "9.0")
+    assert chat.main(["--model", "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw"]) == 0
+    assert events[0] == "start"
+
+
+def test_glq_chat_reads_no_compute_capability_for_other_families(monkeypatch):
+    chat, _, _, _ = _run_chat(monkeypatch, [])
+    calls = []
+    monkeypatch.setattr(chat, "_compute_cap", lambda: calls.append(1) or "12.0")
+    assert chat.main(["--model", "org/ckpt"]) == 0
+    assert calls == []
