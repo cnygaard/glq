@@ -1188,3 +1188,94 @@ def test_the_picker_offers_kolibri_when_the_plugin_is_there(monkeypatch, tmp_pat
                         and None or real(ranked, tty=tty))
     code.main([])
     assert KOLIBRI_ID in [r.checkpoint.repo_id for r in seen["ranked"]]
+
+
+# ---- Kolibri 1.1: plugin release 2, and H100 / B200-class GPUs only ------------------------
+#
+# aleph-alpha-inference 2.0.0 serves Kolibri1_1ForCausalLM and refuses, at model load, any GPU
+# whose compute capability is not 9.0 or 10.x (`_require_supported_gpu`). Refused here instead,
+# before the supervisor, so a 3090/4090/5090 user does not pay for the download first.
+
+KOLIBRI_11_ID = "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw"
+
+
+def _cap(monkeypatch, cap):
+    calls = []
+    monkeypatch.setattr(code, "_compute_cap", lambda: (calls.append(1), cap)[1])
+    return calls
+
+
+@pytest.mark.parametrize("cap", ("8.6", "12.0"))
+def test_kolibri_1_1_is_refused_off_h100_and_b200_before_the_server(monkeypatch, tmp_path,
+                                                                    capsys, cap):
+    events, made, _, _ = _run_code(monkeypatch, tmp_path)
+    _plugin(monkeypatch, True)
+    _cap(monkeypatch, cap)
+    assert code.main(["--model", KOLIBRI_11_ID]) == 2
+    assert made == [] and events == []
+    err = capsys.readouterr().err
+    assert cap in err and "H100" in err and "B200" in err, err
+
+
+@pytest.mark.parametrize("cap", ("9.0", "10.0"))
+def test_kolibri_1_1_serves_on_h100_and_b200(monkeypatch, tmp_path, cap):
+    events, made, _, _ = _run_code(monkeypatch, tmp_path)
+    _plugin(monkeypatch, True)
+    _cap(monkeypatch, cap)
+    assert code.main(["--model", KOLIBRI_11_ID]) == 0
+    assert events == ["start", "pi", "stop"]
+    extra = made[0]["extra_args"]
+    assert extra[extra.index("--tool-call-parser") + 1] == "kolibri1"
+    assert extra[extra.index("--reasoning-parser") + 1] == "kolibri1"
+    assert "--speculative-config" not in " ".join(map(str, extra))
+
+
+def test_attaching_to_a_kolibri_1_1_server_is_not_refused(monkeypatch, tmp_path):
+    """--no-serve allocates nothing here; the server somebody else started is theirs."""
+    events, _, _, _ = _run_code(monkeypatch, tmp_path, attach=True)
+    _plugin(monkeypatch, True)
+    _cap(monkeypatch, "12.0")
+    assert code.main(["--model", KOLIBRI_11_ID, "--no-serve"]) == 0
+
+
+def test_other_families_never_read_the_compute_capability(monkeypatch, tmp_path):
+    _run_code(monkeypatch, tmp_path)
+    _plugin(monkeypatch, True)
+    calls = _cap(monkeypatch, "12.0")
+    assert code.main(["--model", KOLIBRI_ID]) == 0
+    assert code.main(["--model", SMOL]) == 0
+    assert calls == []
+
+
+def test_kolibri_1_1_without_the_plugin_names_release_2_and_its_vllm(monkeypatch, tmp_path,
+                                                                     capsys):
+    events, made, _, _ = _run_code(monkeypatch, tmp_path)
+    _plugin(monkeypatch, False)
+    _cap(monkeypatch, "9.0")
+    assert code.main(["--model", KOLIBRI_11_ID]) == 2
+    assert made == [] and events == []
+    err = capsys.readouterr().err
+    assert "aleph-alpha-inference[cuda]>=2" in err, err
+    assert ">=0.33.0,<0.34.0" in err and "0.29" not in err, err
+    assert "Kolibri1ForCausalLM" not in err, err
+
+
+def test_kolibri_1_without_the_plugin_keeps_its_own_pin(monkeypatch, tmp_path, capsys):
+    _run_code(monkeypatch, tmp_path)
+    _plugin(monkeypatch, False)
+    assert code.main(["--model", KOLIBRI_ID]) == 2
+    assert ">=0.29.0,<0.30.0" in capsys.readouterr().err
+
+
+def test_the_picker_hides_kolibri_1_1_on_an_unsupported_gpu(monkeypatch, tmp_path):
+    seen = {}
+    _run_code(monkeypatch, tmp_path, collection=[(KOLIBRI_11_ID, 28.7)] + FITS,
+              keystrokes="", vram_gib=31.86, ram_gib=120.0)
+    _plugin(monkeypatch, True)
+    _cap(monkeypatch, "12.0")
+    real = code.select_model
+    monkeypatch.setattr(code, "select_model",
+                        lambda ranked, tty=None: seen.setdefault("ranked", ranked)
+                        and None or real(ranked, tty=tty))
+    code.main([])
+    assert KOLIBRI_11_ID not in [r.checkpoint.repo_id for r in seen["ranked"]]

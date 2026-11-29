@@ -34,13 +34,17 @@ __all__ = ["ResumeStore", "ResumeKeyMismatch", "compute_run_key", "shard_from_ch
 
 _MANIFEST = "manifest.json"
 
+#: `quantize_model.DEFAULT_CALIB_CORPUS`, repeated so this module imports without torch;
+#: `tests/test_resume_store.py` pins the two equal.
+DEFAULT_CALIB_CORPUS = "wikitext"
+
 
 class ResumeKeyMismatch(RuntimeError):
     """The manifest was written by a run with different settings."""
 
 
 def compute_run_key(*, model, codebook, bpw, nsamples, seqlen, variant, sd_prefix,
-                    version, bpw_map=None, mtp_bpw=None):
+                    version, bpw_map=None, mtp_bpw=None, calib_corpus=None):
     """Stable digest of every setting that changes the produced weights.
 
     Resuming a 4 bpw manifest into a 3 bpw run would blend two configurations into one
@@ -52,6 +56,9 @@ def compute_run_key(*, model, codebook, bpw, nsamples, seqlen, variant, sd_prefi
     existing key and orphan the stores already uploaded — a resumable 77 GiB run would
     restart from layer 0 with nothing reporting why. A checkpoint with no draft head
     therefore keeps the digest it has always had.
+
+    ``calib_corpus`` follows the same rule: added only when it is not the default
+    `wikitext`, which every store so far was calibrated on.
     """
     fields = {
         "model": str(model), "codebook": str(codebook), "bpw": bpw,
@@ -61,6 +68,8 @@ def compute_run_key(*, model, codebook, bpw, nsamples, seqlen, variant, sd_prefi
     }
     if mtp_bpw is not None:
         fields["mtp_bpw"] = int(mtp_bpw)
+    if calib_corpus not in (None, DEFAULT_CALIB_CORPUS):
+        fields["calib_corpus"] = str(calib_corpus)
     payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
@@ -555,7 +564,8 @@ def derive_run_key(checkpoint_dir, version=None, sd_prefix=None, mtp_bpw=None):
         model=qc["source_model"], codebook=qc["codebook"], bpw=int(bpw),
         nsamples=qc["nsamples"], seqlen=qc["seqlen"], variant=variant,
         sd_prefix=sd_prefix or detect_sd_prefix(checkpoint_dir),
-        version=version, bpw_map=None, mtp_bpw=mtp_bpw)
+        version=version, bpw_map=None, mtp_bpw=mtp_bpw,
+        calib_corpus=qc.get("calib_corpus"))
 
 
 def build_import_parser():

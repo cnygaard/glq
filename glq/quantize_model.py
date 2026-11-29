@@ -14,6 +14,7 @@ Python API:
 
 import argparse
 import gc
+import inspect
 import json
 import os
 import re
@@ -763,6 +764,35 @@ _MODEL_PROFILES = {
         # differently from transformers, which declares no conversion for them. See
         # `_convert_state_kolibri1`.
         'convert_state': 'kolibri1',
+    },
+    'Kolibri1_1ForCausalLM': {
+        # Kolibri-1.1 (Aleph Alpha, model_type `kolibri1_1`; transformers main since
+        # 2026-11-24, in no release up to 5.24.1). Kolibri-1's layout and checkpoint
+        # spellings, published as FP8 only (128x128 `weight_scale_inv`, see `_dequant_fp8`),
+        # with three changes read off `tests/models/kolibri_1_1.json` and a meta-built layer:
+        # layers 0-1 have a dense MLP (`mlp_only_layers`); the 10 `indexed_attention` layers
+        # (NoPE, sparse) share K/V (`kv_source_layers`: 9, 14, 49 read layer 4; 34, 39, 44
+        # read layer 29) and the key pool of the preceding index layer (`index_layers`).
+        'layers_attr': 'model.layers',
+        'embed_attr': 'model.embed_tokens',
+        'rotary_attr': 'model.rotary_emb',
+        'sd_prefix': 'model.layers',
+        'trust_remote_code': False,
+        'forward_kwargs': 'default',
+        # Sliding layers need their window; the indexer raises without an explicit 4-D mask.
+        'causal_mask': True,
+        'stacked_experts': True,
+        'convert_state': 'kolibri1',
+        # `_keep_in_fp32_modules_strict`: added to the sigmoid router scores before top-k.
+        'keep_fp32': ('e_score_correction_bias',),
+        # Calibration runs one layer at a time, so GLQ carries the shared K/V and the index
+        # pool between layers itself (`_KvSourceAndPoolState`).
+        'cross_layer_state': 'kv_source_and_index_pool',
+        # The six reader layers keep `q_proj` bf16: aleph-alpha-inference's
+        # `NativeSparseAttention._query_projection` slices the raw q rows of `qkv_proj` there
+        # and refuses any quantized weight but block FP8. Readers are found structurally (an
+        # attention with `q_proj` and no `k_proj`), see `_collect_linears`.
+        'kv_reader_q_unquantized': True,
     },
     'Lfm2MoeForCausalLM': {
         # LFM2-8B-A1B (Liquid AI, model_type `lfm2_moe`): a hybrid text MoE, 8.3B total. Each
@@ -1730,6 +1760,13 @@ def _collect_linears(layer, profile):
     if skip:
         for name in [n for n in linears if _skip_match(n, skip)]:
             del linears[name]
+    # Per layer, so not expressible as a `skip_linears` suffix: an attention block that reads
+    # another layer's K/V has a `q_proj` and no `k_proj` (Kolibri-1.1's readers).
+    if profile.get('kv_reader_q_unquantized'):
+        for name in [n for n in linears if n.endswith('.q_proj')]:
+            attn = layer.get_submodule(name[:-len('.q_proj')])
+            if not hasattr(attn, 'k_proj'):
+                del linears[name]
     return linears
 
 
@@ -1968,9 +2005,12 @@ def _causal_mask_for(h, cfg, position_ids, layer_idx=None):
         else:
             from transformers.masking_utils import create_causal_mask
             build = create_causal_mask
+        # transformers main renamed `past_key_values` to `cache` (deprecated until 5.40) and
+        # warns on the old name; releases up to 5.24 take only the old one. None either way.
+        cache_kw = ("cache" if "cache" in inspect.signature(build).parameters
+                    else "past_key_values")
         m = build(config=inner, inputs_embeds=h, attention_mask=None,
-                  past_key_values=None, position_ids=pos,
-                  allow_is_causal_skip=False)
+                  position_ids=pos, allow_is_causal_skip=False, **{cache_kw: None})
     except Exception:                                        # noqa: BLE001
         m = None
     if m is not None:
@@ -1985,9 +2025,90 @@ def _causal_mask_for(h, cfg, position_ids, layer_idx=None):
                                  device=h.device))[None, None]
 
 
+def _kv_sharing_dict():
+    """transformers' `KVSharingDict` where it exists (it moves with `.to()`), else a dict."""
+    try:
+        from transformers.cache_utils import KVSharingDict
+    except ImportError:
+        return {}
+    return KVSharingDict()
+
+
+class _KvSourceAndPoolState:
+    """The cross-layer calibration state of Kolibri-1.1, carried per calibration sample.
+
+    Calibration runs one decoder layer at a time, so what the model passes between layers
+    inside one forward has to be carried by GLQ, taken from the POST-quantization forward of
+    the layer that produces it (the same forward that produces the next layer's inputs):
+
+    * **shared K/V.** A layer whose `kv_source_layers` entry is another layer reads that
+      layer's keys and values from `shared_kv_states[str(source)]` and has no `k_proj` or
+      `v_proj` of its own; the source writes them there during its forward.
+    * **the index pool.** Indexed-attention layers return `(hidden, index_pool)`; an index
+      layer selects a new pool, every other layer passes on the one it was given, and the
+      model drops the pool before each index layer (`Kolibri1_1Model.forward`).
+
+    Kept on the CPU, as the gemma-4 shared K/V is: at 128 x 2048 tokens that is about 1 GiB
+    of K/V for two sources and 512 MiB of pools. Resume replay runs the same post-quantization
+    forward, so a resumed run rebuilds both.
+    """
+
+    def __init__(self, cfg):
+        inner = getattr(cfg, "text_config", cfg)
+        self.sources = list(inner.kv_source_layers)
+        self.stores = {s for i, s in enumerate(self.sources) if s != i}
+        self.index_layers = set(inner.index_layers)
+        self.kv = {}      # source layer -> {sample: (K, V)}, CPU
+        self.pools = {}   # sample -> index pool after the latest captured layer, CPU
+
+    def kwargs_for(self, layer_idx, sample_idx, device):
+        shared = _kv_sharing_dict()
+        src = self.sources[layer_idx]
+        if src != layer_idx:
+            try:
+                k, v = self.kv[src][sample_idx]
+            except KeyError:
+                raise RuntimeError(
+                    f"layer {layer_idx} reads layer {src}'s K/V, which was not captured for "
+                    f"sample {sample_idx}: layer {src}'s post-quantization forward has not "
+                    f"run") from None
+            shared[str(src)] = (k.to(device), v.to(device))
+        pool = None if layer_idx in self.index_layers else self.pools.get(sample_idx)
+        return {"shared_kv_states": shared,
+                "index_pool": None if pool is None else pool.to(device)}
+
+    def capture(self, layer_idx, sample_idx, kwargs, out):
+        if layer_idx in self.stores:
+            k, v = kwargs["shared_kv_states"][str(layer_idx)]
+            self.kv.setdefault(layer_idx, {})[sample_idx] = (k.cpu(), v.cpu())
+        pool = out[1] if isinstance(out, tuple) and len(out) > 1 else None
+        if pool is None:
+            self.pools.pop(sample_idx, None)
+        elif pool is not kwargs.get("index_pool"):     # passed through unchanged: keep it
+            self.pools[sample_idx] = pool.cpu()
+
+
+_CROSS_LAYER_STATES = {"kv_source_and_index_pool": _KvSourceAndPoolState}
+
+
+def _make_cross_layer_state(profile, cfg):
+    """The profile's cross-layer calibration state, or None (every other architecture)."""
+    name = (profile or {}).get("cross_layer_state")
+    return _CROSS_LAYER_STATES[name](cfg) if name else None
+
+
+def _calibration_layer_forward(layer, h, kwargs, xlayer, layer_idx, sample_idx):
+    """One sample through one layer after its quantization, capturing what later layers
+    read (`_KvSourceAndPoolState`). Returns the new hidden states."""
+    out = layer(h, **kwargs)
+    if xlayer is not None:
+        xlayer.capture(layer_idx, sample_idx, kwargs, out)
+    return out[0] if isinstance(out, tuple) else out
+
+
 def _build_forward_kwargs(profile, h, rotary_emb, layer_idx=None, cfg=None,
                           per_layer_inputs=None, sample_idx=None,
-                          shared_kv_cache=None, calib_ids=None):
+                          shared_kv_cache=None, calib_ids=None, xlayer=None):
     """Build layer forward kwargs based on model profile.
 
     For Gemma 4, the rotary embedding is per-layer-type ("sliding_attention" vs
@@ -2076,6 +2197,9 @@ def _build_forward_kwargs(profile, h, rotary_emb, layer_idx=None, cfg=None,
         kwargs['ple_input_ids'] = calib_ids[sample_idx:sample_idx + 1].to(h.device)
     if rotary_emb is not None:
         kwargs['position_embeddings'] = rotary_emb(h, position_ids=position_ids)
+    # Kolibri-1.1: the shared K/V and index pool this layer reads (`_KvSourceAndPoolState`).
+    if xlayer is not None:
+        kwargs.update(xlayer.kwargs_for(layer_idx, sample_idx, h.device))
     return kwargs
 
 
@@ -3267,12 +3391,115 @@ def _convert_layer_state(state, profile):
     return convert(state)
 
 
-def _load_layer_state(weight_map, shard_paths, layer_idx, sd_prefix):
+def _dequant_fp8(weight, scale_inv, block_size=None):
+    """An FP8 weight times its `weight_scale_inv`, as bf16.
+
+    Two layouts are in use:
+
+    * **one scale per tensor** (Devstral): `w.to(bf16) * scale`, the expression every FP8-sourced
+      build so far was quantized from. Kept verbatim, so those builds stay byte-identical.
+    * **one scale per tile** (Kolibri-1.1, DeepSeek-style; `weight_block_size` [128, 128] in
+      the source's `quantization_config`): a [2560, 512] expert carries a [20, 4] scale. Each
+      scale covers a `block_size` tile, the last tile of a dimension that is not a multiple of
+      the block is short, and the product is taken in fp32, as transformers' `Fp8Dequantize`
+      does, so the two agree bit for bit.
+
+    ``block_size`` comes from the source config. Without it the tile is derived from the grid,
+    which is only unambiguous when the grid divides the weight exactly; anything else, and a
+    grid that does not tile the weight, raises rather than broadcast into something plausible.
+    """
+    if scale_inv.numel() == 1:
+        return (weight.to(torch.bfloat16) * scale_inv).to(torch.bfloat16)
+    rows, cols = weight.shape[-2:]
+    s_rows, s_cols = scale_inv.shape[-2:]
+    if block_size:
+        br, bc = (int(b) for b in block_size)
+    elif rows % s_rows == 0 and cols % s_cols == 0:
+        br, bc = rows // s_rows, cols // s_cols
+    else:
+        raise ValueError(
+            f"FP8 scale grid {tuple(scale_inv.shape)} does not tile a weight of "
+            f"{tuple(weight.shape)} evenly, and the source config gives no weight_block_size")
+    if (-(-rows // br), -(-cols // bc)) != (s_rows, s_cols):
+        raise ValueError(
+            f"FP8 scale grid {tuple(scale_inv.shape)} does not tile a weight of "
+            f"{tuple(weight.shape)} with {br}x{bc} blocks")
+    scale = (scale_inv.to(torch.float32)
+             .repeat_interleave(br, dim=-2)[..., :rows, :]
+             .repeat_interleave(bc, dim=-1)[..., :cols])
+    return (weight.to(torch.float32) * scale).to(torch.bfloat16)
+
+
+def _dequant_fp8_state(state, block_size=None):
+    """Dequantize every FP8 `*.weight` in ``state`` in place, and drop the scale tensors.
+
+    A leftover `weight_scale_inv` has no home in the module, and `_assert_load_coverage`
+    stops the run on it. An FP8 weight WITHOUT its scale is refused: cast to bf16 alone it
+    would load cleanly and be off by the scale factor. `activation_scale` (static activation
+    quantization) is not needed to quantize weights and is dropped.
+    """
+    for wkey in [k for k in state if k.endswith('.weight')
+                 and state[k].dtype == torch.float8_e4m3fn]:
+        scale_key = wkey[:-len('.weight')] + '.weight_scale_inv'
+        if scale_key not in state:
+            raise ValueError(
+                f"{wkey} is FP8 but has no {scale_key}: without its scale it cannot be "
+                f"dequantized")
+        state[wkey] = _dequant_fp8(state[wkey], state.pop(scale_key), block_size)
+    for k in [k for k in state if k.endswith('.activation_scale')]:
+        del state[k]
+    return state
+
+
+def _fp8_block_size(cfg):
+    """`weight_block_size` of an FP8 source's `quantization_config`, or None."""
+    qc = getattr(cfg, "quantization_config", None)
+    if qc is None:
+        return None
+    get = qc.get if isinstance(qc, dict) else (lambda k: getattr(qc, k, None))
+    if get("quant_method") != "fp8":
+        return None
+    bs = get("weight_block_size")
+    return tuple(bs) if bs else None
+
+
+def _refuse_fp8_parameters(module):
+    """Refuse a model whose parameters are still FP8 after `from_pretrained`.
+
+    On a GPU that runs FP8, transformers keeps its FineGrainedFP8 `FP8Linear`, an `nn.Linear`
+    subclass, and the nn.Linear walk would quantize the raw FP8 bytes without their scales.
+    The streaming path dequantizes each layer with its scales (`_dequant_fp8_state`).
+    """
+    fp8 = [n for n, p in module.named_parameters()
+           if p.dtype in (torch.float8_e4m3fn, torch.float8_e5m2)]
+    if fp8:
+        raise ValueError(
+            f"{len(fp8)} parameters are FP8 (first: {fp8[0]}): quantize an FP8 checkpoint "
+            f"with --streaming, which applies each weight's scale before quantizing")
+
+
+def _refuse_fp8_passthrough(state_dict):
+    """Refuse to save FP8 tensors or their scales next to GLQ artifacts.
+
+    The output's `quantization_config` says `glq`, so no loader would apply an FP8 scale: an
+    FP8 linear left unquantized would load as its raw bytes.
+    """
+    bad = [k for k, t in state_dict.items()
+           if t.dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+           or k.endswith(('.weight_scale_inv', '.activation_scale'))]
+    if bad:
+        raise ValueError(
+            f"{len(bad)} FP8 tensors would be copied unquantized into a GLQ checkpoint "
+            f"(first: {', '.join(bad[:4])}). Quantize those linears, or leave the model's "
+            f"FP8 parts out of the skip list.")
+
+
+def _load_layer_state(weight_map, shard_paths, layer_idx, sd_prefix, fp8_block_size=None):
     """Load all tensors for a single layer from sharded safetensors.
 
-    Handles FP8 quantized weights (e.g., Mistral/Devstral models):
-    if a weight is float8_e4m3fn with a corresponding weight_scale_inv,
-    dequantizes to bfloat16 in-place.
+    FP8 weights (Devstral: one scale per tensor; Kolibri-1.1: one per 128x128 tile) are
+    dequantized to bf16 with their `weight_scale_inv`, which is then dropped
+    (`_dequant_fp8_state`). ``fp8_block_size`` is the source's `weight_block_size`.
     """
     from collections import defaultdict
     from safetensors import safe_open
@@ -3292,23 +3519,7 @@ def _load_layer_state(weight_map, shard_paths, layer_idx, sd_prefix):
                 local_key = key[len(prefix):]
                 state[local_key] = f.get_tensor(key)
 
-    # Dequantize FP8 weights: weight_bf16 = weight_fp8.to(bf16) * weight_scale_inv
-    fp8_keys = [k for k in state if k.endswith('.weight')
-                and state[k].dtype == torch.float8_e4m3fn]
-    for wkey in fp8_keys:
-        scale_key = wkey.replace('.weight', '.weight_scale_inv')
-        if scale_key in state:
-            w_fp8 = state[wkey]
-            scale = state[scale_key]
-            state[wkey] = (w_fp8.to(torch.bfloat16) * scale).to(torch.bfloat16)
-            del state[scale_key]
-
-    # Remove activation_scale keys (not needed for weight quantization)
-    drop = [k for k in state if k.endswith('.activation_scale')]
-    for k in drop:
-        del state[k]
-
-    return state
+    return _dequant_fp8_state(state, fp8_block_size)
 
 
 def _load_tensor_from_shards(weight_map, shard_paths, key):
@@ -3857,6 +4068,8 @@ def quantize(
         model_name, trust_remote_code=trust_remote_code)
     profile = _detect_profile(cfg)
     arch = cfg.architectures[0] if cfg.architectures else ""
+    # An FP8 source's tile size (Kolibri-1.1: 128x128), for `_load_layer_state`.
+    fp8_block = _fp8_block_size(cfg)
 
     # Apply config fixups (e.g. NemotronH needs _attn_implementation="eager")
     if profile.get('forward_kwargs') == 'nemotron_h':
@@ -3976,6 +4189,7 @@ def quantize(
                 trust_remote_code=trust_remote_code,
             )
             text_model = model
+        _refuse_fp8_parameters(text_model)
 
         n_params_f = sum(p.numel() for p in text_model.parameters()) / 1e9
         print(f"  {n_params_f:.2f}B params in {time.perf_counter() - t0:.1f}s")
@@ -4210,6 +4424,12 @@ def quantize(
         print(f"  KV-sharing: {len(producer_layer_indices)} producer layers, "
               f"{text_cfg.num_kv_shared_layers} reader layers")
 
+    # Kolibri-1.1's shared K/V and index pool (`_KvSourceAndPoolState`); None elsewhere.
+    xlayer = _make_cross_layer_state(profile, cfg)
+    if xlayer is not None:
+        print(f"  cross-layer state: K/V of layers {sorted(xlayer.stores)} shared, "
+              f"index pool reset at layers {sorted(xlayer.index_layers)}")
+
     if streaming:
         del embed, embed_weight
         gc.collect()
@@ -4229,7 +4449,8 @@ def quantize(
             seqlen=seqlen, variant=default_trellis_variant(),
             sd_prefix=sd_prefix, version=_glq_version,
             bpw_map=bpw_map if isinstance(bpw_map, dict) else None,
-            mtp_bpw=None if mtp_bpw is None else resolve_mtp_bpw(mtp_bpw, bpw))
+            mtp_bpw=None if mtp_bpw is None else resolve_mtp_bpw(mtp_bpw, bpw),
+            calib_corpus=calib_corpus)
         resume_store = _resume.ResumeStore(
             local_dir=os.path.join(output_dir, "_resume"), run_key=run_key,
             bucket=resume_bucket or os.environ.get("GLQ_RESUME_BUCKET") or None,
@@ -4295,9 +4516,9 @@ def quantize(
                 kwargs = _build_forward_kwargs(
                     profile, h, rotary_emb, layer_idx=layer_idx, cfg=cfg,
                     per_layer_inputs=per_layer_inputs, sample_idx=i,
-                    shared_kv_cache=shared_kv_cache, calib_ids=calib_ids)
-                out = layer(h, **kwargs)
-                new_hidden.append(out[0] if isinstance(out, tuple) else out)
+                    shared_kv_cache=shared_kv_cache, calib_ids=calib_ids, xlayer=xlayer)
+                new_hidden.append(_calibration_layer_forward(
+                    layer, h, kwargs, xlayer, layer_idx, i))
                 # Capture K/V from a producer layer's post-quantization forward.
                 # transformers >=5.10 Gemma4TextAttention writes
                 # ``shared_kv_states[self.layer_type] = (K, V)`` for non-reader layers
@@ -4317,7 +4538,7 @@ def quantize(
 
         if streaming:
             layer_state = _load_layer_state(
-                weight_map, shard_paths, layer_idx, sd_prefix)
+                weight_map, shard_paths, layer_idx, sd_prefix, fp8_block_size=fp8_block)
             layer_cfg = _text_config(cfg, is_mm_text)
             # Construct on meta: `BlockClass(...)` allocates every parameter eagerly at the
             # default dtype, and Qwen4Exp's PLE n-gram embedding is 190.7 GiB that way — the
@@ -4448,7 +4669,7 @@ def quantize(
                 kwargs = _build_forward_kwargs(
                     profile, h, rotary_emb, layer_idx=layer_idx, cfg=cfg,
                     per_layer_inputs=per_layer_inputs, sample_idx=i,
-                    shared_kv_cache=shared_kv_cache, calib_ids=calib_ids)
+                    shared_kv_cache=shared_kv_cache, calib_ids=calib_ids, xlayer=xlayer)
                 layer(h, **kwargs)
 
         # Finalize Hessians to CPU to free GPU for quantization
@@ -5206,6 +5427,9 @@ def quantize(
               f"dropped {len(state_dict) - len(remapped)} vision/projector tensors)")
         state_dict = remapped
 
+    # An FP8 source's unquantized FP8 tensors cannot ride along under a glq config.
+    _refuse_fp8_passthrough(state_dict)
+
     # A quantized checkpoint that is not smaller than its source is not a checkpoint, it is
     # a bug wearing one's markers. The Qwen4Exp run that prompted this guard wrote 396.9 GiB
     # against a 335 GiB bf16 source and reported success: quant_method, bpw, ple_bpw and
@@ -5367,6 +5591,9 @@ def quantize(
         "tune_iters": tune_iters,
         "nsamples": nsamples,
         "seqlen": seqlen,
+        # Recorded so a build says what it was calibrated on (Kolibri-1's does not), and so
+        # `resume.derive_run_key` can rebuild a non-default corpus's key.
+        "calib_corpus": calib_corpus,
         "avg_sqnr_db": round(avg_sqnr, 2),
         "n_quantized_layers": len(all_sqnr),
         "total_time_s": round(total_time, 1),

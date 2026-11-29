@@ -185,6 +185,64 @@ class TestGLQQuantizer:
         assert layer.codebook2 is layer.codebook
 
 
+class TestCheckpointShapedBuffers:
+    """GLQ registers several buffers at a placeholder size and takes the real one from the
+    checkpoint: gate/up expert landing pads (size 0), ``trellis_packed2`` and ``tlut`` (size
+    0 until a 5-8 bpw build fills them). transformers 5.22 accepted any shape while a
+    quantizer was active. transformers main (5.25.0.dev0, ``set_param_for_module``) records
+    a mismatch unless ``param_needs_quantization`` says the tensor is a quantized one, and
+    then ``from_pretrained`` raises. bnb 4-bit and mxfp4 answer True for their packed
+    tensors for the same reason."""
+
+    @staticmethod
+    def _model():
+        from glq.quantized_linear import TrellisRHTEmbedding
+        m = nn.Module()
+        m.proj = E8RHTLinear(64, 32, bias=True, codebook_type="trellis")
+        m.embed = TrellisRHTEmbedding(8, 32, bpw=3)
+        m.norm = nn.LayerNorm(32)
+        m.plain = nn.Linear(4, 4)
+        return m
+
+    @pytest.mark.parametrize("key", ["proj.trellis_packed", "proj.trellis_packed2",
+                                     "proj.tlut", "proj.SU", "proj.Wscale",
+                                     "embed.trellis_packed"])
+    def test_glq_buffers_are_quantized_params(self, key):
+        q = GLQQuantizer(GLQConfig(codebook="trellis"))
+        assert q.pre_quantized
+        assert q.param_needs_quantization(self._model(), key) is True
+
+    @pytest.mark.parametrize("key", ["proj.bias", "norm.weight", "plain.weight"])
+    def test_other_tensors_keep_the_shape_check(self, key):
+        """A wrong shape anywhere else is still a real error worth reporting."""
+        q = GLQQuantizer(GLQConfig(codebook="trellis"))
+        assert q.param_needs_quantization(self._model(), key) is False
+
+    def test_nothing_is_quantized_on_load(self):
+        """GLQ cannot quantize at load time: with pre_quantized False, answering True would
+        ask transformers for a quantize op GLQ does not have."""
+        q = GLQQuantizer(GLQConfig(codebook="trellis"), pre_quantized=False)
+        assert q.param_needs_quantization(self._model(), "proj.trellis_packed") is False
+
+    def test_the_loader_fills_a_size_zero_pad(self):
+        """transformers' own per-tensor setter, on the shape that failed: a [8, 32] payload
+        into a pad registered at size 0."""
+        cml = pytest.importorskip("transformers.core_model_loading")
+        from transformers.utils.loading_report import LoadStateDictInfo
+        import dataclasses
+        kinds = {f.name: f.type for f in dataclasses.fields(LoadStateDictInfo)}
+        info = LoadStateDictInfo(**{
+            n: ({} if "dict" in str(t) else [] if "list" in str(t) else set())
+            for n, t in kinds.items()})
+        model = self._model()
+        assert model.proj.trellis_packed.numel() == 0
+        payload = torch.arange(8 * 32, dtype=torch.int16).reshape(8, 32)
+        cml.set_param_for_module(model, "proj.trellis_packed", payload, info,
+                                 GLQQuantizer(GLQConfig(codebook="trellis")))
+        assert not info.mismatched_keys, info.mismatched_keys
+        assert torch.equal(model.proj.trellis_packed, payload)
+
+
 class _ConfigWithDeprecatedAlias:
     """A model config shaped like transformers 5.x: `dtype` is the field, and `torch_dtype`
     is a deprecated alias whose every read logs "`torch_dtype` is deprecated! Use `dtype`

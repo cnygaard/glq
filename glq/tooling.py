@@ -169,6 +169,12 @@ class ModelProfile:
     sampling: dict | None = None
     #: `(importable module, pip command)` of a vLLM plugin this family needs.
     plugin: tuple | None = None
+    #: The vLLM requirement that plugin pins, for the refusal that names it.
+    plugin_vllm: str | None = None
+    #: CUDA compute capabilities this family serves on, as `{"major.minor": example GPU}`, a
+    #: minor of "x" for any; None for no restriction. glq-code and glq-chat refuse any other
+    #: GPU before the download (`unsupported_gpu`).
+    cuda_capabilities: dict | None = None
     dspark_drafter: str | None = None
     #: `(fixed bytes per request, bytes per token)`, MEASURED, for `supervisor.kv_cost`.
     kv_cost: tuple | None = None
@@ -447,6 +453,33 @@ _KOLIBRI = ModelProfile(
     # (hyphens) — `importlib.util.find_spec` only accepts the former, and a hyphen here could
     # never be found, so the guard would refuse a perfectly good install.
     plugin=("aleph_alpha_inference", "pip install 'aleph-alpha-inference>=1'"),
+    plugin_vllm=">=0.29.0,<0.30.0",
+)
+
+_KOLIBRI_1_1 = dataclasses.replace(
+    _KOLIBRI, family="kolibri-1.1", match=("kolibri-1.1",), config_match=("kolibri1_1",),
+    # Its own line because `kolibri-1` is a substring of `kolibri-1.1`: without it both the
+    # base and its GLQ builds resolved to Kolibri 1, with Kolibri 1's DSpark drafter. The
+    # parsers are Kolibri 1's (`kolibri1` for both, per the plugin's README); no drafter is
+    # known for this model.
+    #
+    # Aleph-Alpha/Kolibri-1.1's generation_config.json: 1.0 / 0.99 / 128, min_p 0.0 (vLLM's
+    # default already, so not listed).
+    sampling={"temperature": 1.0, "top_p": 0.99, "top_k": 128},
+    # aleph-alpha-inference 2.0.0 is the first release with `Kolibri1_1ForCausalLM`. It pins
+    # vllm>=0.33.0,<0.34.0, and its `cuda` extra brings the CUDA 13 toolkit its kernels build
+    # against (README: `pip install "aleph-alpha-inference[cuda]"`).
+    plugin=("aleph_alpha_inference", "pip install 'aleph-alpha-inference[cuda]>=2'"),
+    plugin_vllm=">=0.33.0,<0.34.0",
+    # `model/vllm_model.py:_require_supported_gpu` in 2.0.0: `Kolibri1_1ForCausalLM` raises
+    # at load unless the major is 10 or the capability is exactly 9.0. The README: "Kolibri
+    # 1.1 runs on NVIDIA GPUs with compute capability 10.x (e.g. B200) or 9.0 (H100)". So
+    # no 24-32 GB card (sm_86 / sm_89 / sm_120) serves it through vLLM today.
+    cuda_capabilities={"9.0": "H100", "10.x": "B200"},
+    # The plugin's sparse decode raises "Sparse decode requires BF16 queries" for anything
+    # else (`kernels/sparse_decode.py:_check_inputs`, 2.0.0), so glq's fp16 CUDA default
+    # would fail at the first decode step: failure mode 2 in `preferred_dtype`.
+    fp16_unsafe=True,
 )
 
 _KOLIBRI_1 = dataclasses.replace(
@@ -604,6 +637,7 @@ PROFILES = (
     _QWEN38_27B,
     _QWEN,
     _SMOLLM3,
+    _KOLIBRI_1_1,
     _KOLIBRI_1,
     _KOLIBRI,
     _NEMOTRON_35_SUPER_VL,
@@ -934,6 +968,41 @@ def required_plugin(model_id: str) -> tuple[str, str] | None:
     """
     p = profile_for(model_id, "template")
     return p.plugin if p is not None else None
+
+
+def plugin_vllm(model_id: str) -> str | None:
+    """The vLLM requirement the family's plugin pins, or None."""
+    p = profile_for(model_id, "template")
+    return p.plugin_vllm if p is not None else None
+
+
+def serving_gpus(model_id: str) -> dict | None:
+    """`{"major.minor": example GPU}` this family serves on, or None for any GPU.
+
+    Matched on the name, like `required_plugin`: the restriction is the plugin's, and the
+    plugin is chosen by name."""
+    p = profile_for(model_id, "template")
+    return dict(p.cuda_capabilities) if p is not None and p.cuda_capabilities else None
+
+
+def unsupported_gpu(model_id: str, compute_cap: str | None) -> str | None:
+    """Why a GPU reporting `compute_cap` (nvidia-smi's "major.minor") cannot serve
+    `model_id`, or None when it can, or when the capability is unknown: the plugin still
+    checks at load, and a guess must not stop a box that works."""
+    allowed = serving_gpus(model_id)
+    if not allowed or not compute_cap:
+        return None
+    major, _, minor = compute_cap.strip().partition(".")
+    for key in allowed:
+        k_major, _, k_minor = key.partition(".")
+        if major == k_major and k_minor in ("x", minor):
+            return None
+    listed = " or ".join(f"{k} ({gpu})" for k, gpu in allowed.items())
+    plug = required_plugin(model_id)
+    who = f"its vLLM plugin ({plug[0]})" if plug else "its serving stack"
+    return (f"{model_id} serves only on GPUs of compute capability {listed};\n"
+            f"       this GPU reports {compute_cap}. {who[0].upper() + who[1:]} refuses any "
+            f"other GPU when the\n       model loads, so no flag here changes that.")
 
 
 def pi_model_fields(model_id: str) -> dict:

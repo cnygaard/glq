@@ -567,6 +567,29 @@ class GLQQuantizer(HfQuantizer):
     def validate_environment(self, *args, **kwargs):
         pass  # glq is bundled — no external deps beyond torch
 
+    def param_needs_quantization(self, model, param_name: str, **kwargs) -> bool:
+        """True for the buffers of a GLQ module on a pre-quantized load.
+
+        Several of them are registered at a placeholder size and take the real one from the
+        checkpoint: the gated-expert gate/up landing pads (size 0, see
+        ``_GatedExpertPair``), ``trellis_packed2`` and ``tlut``. transformers 5.22 skipped
+        the shape check whenever a quantizer was active. transformers main records a
+        mismatch unless this method answers True (``set_param_for_module``), and
+        ``from_pretrained`` then raises. bnb 4-bit and mxfp4 answer True for their packed
+        tensors for the same reason. With ``pre_quantized`` set, transformers attaches no
+        quantize op, so this changes only the shape check. ``bias`` and every non-GLQ
+        tensor keep it.
+        """
+        if not self.pre_quantized:
+            return False
+        module_path, _, tensor_name = param_name.rpartition(".")
+        try:
+            module = model.get_submodule(module_path) if module_path else model
+        except AttributeError:
+            return False
+        return (isinstance(module, (E8RHTLinear, E8RHTEmbedding, TrellisRHTEmbedding))
+                and tensor_name != "bias")
+
     def _process_model_before_weight_loading(self, model, **kwargs):
         cfg = getattr(model, "config", None)
         pretrained_path = getattr(cfg, "_name_or_path", None) if cfg is not None else None

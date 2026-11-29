@@ -298,6 +298,102 @@ def test_kolibri_substring_does_not_collide_with_another_family():
         assert "kolibri1" not in joined, other
 
 
+# ---- Kolibri 1.1 -----------------------------------------------------------------------
+#
+# Its own line. `kolibri-1` is a substring of `kolibri-1.1`, so without one both the base and
+# its GLQ build resolved to Kolibri 1 and got `intuit/Kolibri-1-dspark`, a drafter that reads
+# Kolibri 1's hidden states at Kolibri 1's layers. The facts are from aleph-alpha-inference
+# v2.0.0 (README, pyproject.toml, `model/vllm_model.py:_require_supported_gpu`) and the base
+# model's generation_config.json.
+
+KOLIBRI_11 = ("Aleph-Alpha/Kolibri-1.1", "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw")
+
+
+@pytest.mark.parametrize("model", KOLIBRI_11)
+def test_kolibri_1_1_is_its_own_family(model):
+    assert T.profile_for(model, "template").family == "kolibri-1.1"
+
+
+@pytest.mark.parametrize("model", (KOLIBRI, "Aleph-Alpha/Kolibri-1"))
+def test_kolibri_1_keeps_its_line(model):
+    assert T.profile_for(model, "template").family == "kolibri-1"
+    assert T.dspark_drafter(model) == "intuit/Kolibri-1-dspark"
+
+
+def test_a_kolibri_1_1_box_copy_is_known_by_its_config(tmp_path):
+    import json
+    d = tmp_path / "k11-copy"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({"model_type": "kolibri1_1",
+                                               "architectures": ["Kolibri1_1ForCausalLM"]}))
+    assert T.profile_for(str(d), "arch").family == "kolibri-1.1"
+
+
+@pytest.mark.parametrize("model", KOLIBRI_11)
+def test_kolibri_1_1_gets_no_kolibri_1_drafter(model):
+    assert T.dspark_drafter(model) is None
+
+
+@pytest.mark.parametrize("model", KOLIBRI_11)
+def test_kolibri_1_1_uses_the_plugin_s_parsers(model):
+    args = T.tool_serve_args(model)
+    assert args[args.index("--tool-call-parser") + 1] == "kolibri1"
+    assert args[args.index("--reasoning-parser") + 1] == "kolibri1"
+
+
+def test_kolibri_1_1_samples_as_its_generation_config():
+    """temperature 1.0, top_p 0.99, top_k 128 (min_p 0.0 is vLLM's default already)."""
+    import json
+    args = T.sampling_serve_args(KOLIBRI_11[1])
+    params = json.loads(args[args.index("--override-generation-config") + 1])
+    assert params == {"temperature": 1.0, "top_p": 0.99, "top_k": 128}
+
+
+def test_kolibri_1_1_needs_plugin_release_2():
+    """Release 2 is the first with Kolibri1_1ForCausalLM; it pins vLLM >=0.33.0,<0.34.0."""
+    mod, pip = T.required_plugin(KOLIBRI_11[1])
+    assert mod == "aleph_alpha_inference"
+    assert "aleph-alpha-inference[cuda]>=2" in pip
+    assert T.profile_for(KOLIBRI_11[1], "template").plugin_vllm == ">=0.33.0,<0.34.0"
+
+
+@pytest.mark.parametrize("model", KOLIBRI_11)
+def test_kolibri_1_1_is_served_in_bf16(model):
+    """The plugin's sparse decode raises "Sparse decode requires BF16 queries" for any other
+    dtype (`kernels/sparse_decode.py:_check_inputs`, v2.0.0), so glq's fp16 CUDA default
+    would fail at the first decode step on the sparse layers."""
+    assert T.preferred_dtype(model, "cuda") == "bfloat16"
+
+
+def test_kolibri_1_keeps_fp16_on_cuda():
+    assert T.preferred_dtype(KOLIBRI, "cuda") == "float16"
+
+
+@pytest.mark.parametrize("cap", ("9.0", "10.0", "10.3"))
+def test_kolibri_1_1_serves_on_h100_and_b200_class_gpus(cap):
+    assert T.unsupported_gpu(KOLIBRI_11[1], cap) is None
+
+
+@pytest.mark.parametrize("cap", ("8.6", "8.9", "9.1", "12.0"))
+def test_kolibri_1_1_is_refused_on_any_other_gpu(cap):
+    msg = T.unsupported_gpu(KOLIBRI_11[1], cap)
+    assert msg is not None and cap in msg
+    assert "9.0" in msg and "10.x" in msg and "H100" in msg and "B200" in msg
+
+
+def test_an_unreadable_compute_capability_is_not_refused():
+    """No nvidia-smi: the plugin still checks at load, and a guess must not stop a box."""
+    assert T.unsupported_gpu(KOLIBRI_11[1], None) is None
+
+
+@pytest.mark.parametrize("model", (KOLIBRI, "xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw",
+                                   "someorg/BrandNewArch-9B-GLQ-4bpw"))
+def test_other_families_serve_on_any_gpu(model):
+    """The plugin's check is in Kolibri1_1ForCausalLM only; Kolibri 1 runs wherever vLLM
+    does (its README)."""
+    assert T.unsupported_gpu(model, "12.0") is None
+
+
 # ---- the plugin a family needs beyond glq + vLLM ---------------------------------------
 
 def test_kolibri_declares_its_required_plugin():

@@ -219,3 +219,28 @@ def test_not_quantizing_the_mtp_head_keeps_the_existing_run_key():
     base = dict(model="m", codebook="trellis", bpw=4, nsamples=128, seqlen=2048,
                 variant="3inst", sd_prefix="model.layers", version="0.8.2", bpw_map=None)
     assert R.compute_run_key(**base, mtp_bpw=None) == R.compute_run_key(**base)
+
+
+def test_a_non_default_calibration_corpus_is_in_the_run_key():
+    """wikitext and German + English Wikipedia give different Hessians, so different weights:
+    a resume across them would blend two calibrations into one checkpoint with nothing
+    erroring."""
+    base = dict(model="m", codebook="trellis", bpw=4, nsamples=128, seqlen=2048,
+                variant="3inst", sd_prefix="model.layers", version="0.8.2", bpw_map=None)
+    de_en = R.compute_run_key(**base, calib_corpus="wikipedia-de-en")
+    assert de_en == R.compute_run_key(**base, calib_corpus="wikipedia-de-en")
+    assert de_en != R.compute_run_key(**base)
+
+
+@pytest.mark.parametrize("corpus", [None, "wikitext"])
+def test_the_default_corpus_keeps_the_existing_run_key(corpus):
+    """Same reason as `mtp_bpw`: the key addresses the S3 store, so the default must hash as it
+    always has. Pinned to the literal key the code gave before the corpus joined it."""
+    base = dict(model="m", codebook="trellis", bpw=4, nsamples=128, seqlen=2048,
+                variant="3inst", sd_prefix="model.layers", version="0.8.2", bpw_map=None)
+    assert R.compute_run_key(**base, calib_corpus=corpus) == "bdc43e6f35498f03f58df05166784067"
+
+
+def test_the_two_default_corpus_names_agree():
+    from glq.quantize_model import DEFAULT_CALIB_CORPUS
+    assert R.DEFAULT_CALIB_CORPUS == DEFAULT_CALIB_CORPUS
