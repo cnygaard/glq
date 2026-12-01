@@ -1,0 +1,36 @@
+# Written by glq-code --switchyard on every start. Pass --switchyard-config to
+# use a file of your own instead.
+schema_version = 1
+
+[llm_clients.glq]
+format = "openai_chat"
+base_url = "http://127.0.0.1:8000/v1"
+
+[llm_clients.openrouter]
+format = "openai_chat"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+[targets.local]
+id = "xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw"
+llm_client = "glq"
+
+[targets.judge]
+id = "xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw"
+llm_client = "glq"
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+[targets.capable]
+id = "deepseek/deepseek-v4.1-flash"
+llm_client = "openrouter"
+
+[routes.switchyard]
+id = "switchyard"
+type = "llm_classifier"
+mode = "capability"
+classifier_target = "judge"
+weak_target = "local"
+strong_target = "capable"
+base_threshold = 0.5
+classify_trigger = "user_turn"
+max_output_tokens = 1

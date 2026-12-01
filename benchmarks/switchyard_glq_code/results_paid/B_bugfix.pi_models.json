@@ -1,0 +1,33 @@
+{
+  "providers": {
+    "glq": {
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "glq",
+      "models": [
+        {
+          "id": "xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw",
+          "contextWindow": 262144,
+          "maxTokens": 131072
+        }
+      ]
+    },
+    "switchyard": {
+      "baseUrl": "http://127.0.0.1:4000/v1",
+      "api": "openai-completions",
+      "apiKey": "glq",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "sendSessionAffinityHeaders": true,
+        "sessionAffinityFormat": "openrouter"
+      },
+      "models": [
+        {
+          "id": "switchyard",
+          "contextWindow": 262144,
+          "maxTokens": 131072
+        }
+      ]
+    }
+  }
+}

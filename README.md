@@ -199,6 +199,74 @@ text differs too.
 | with the adapter | 32.8 tok/s | 55.1–59.9 tok/s, 36.0% accepted | 59.8–60.9 tok/s, 29.0% accepted |
 | without it | 38.6 tok/s | 64.6 tok/s, 43.5% accepted | — |
 
+**Handing hard tasks to a hosted model, with Switchyard (opt-in).** `glq-code --switchyard`
+puts NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) router (0.4.0,
+Apache-2.0) between pi and two models: the GLQ model glq-code serves, and an
+[OpenRouter](https://openrouter.ai/models) model you name. For each new task you give pi, the
+local model first rates how likely it is to finish the task itself (`p_solve`). At or above the
+threshold (0.5 unless `--switchyard-threshold` says otherwise) the task stays local, tool calls
+and all. Below it, that task goes to the OpenRouter model. A task the local model keeps never
+leaves the machine.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,picode,switchyard
+read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY   # read, so it stays out of shell history
+glq-code --switchyard --switchyard-model <openrouter-id>
+```
+
+- **Installing it:** the `switchyard` component builds `switchyard-server` with cargo, since
+  Switchyard publishes no binaries. It installs Rust through rustup when none is new enough
+  (1.96.1), and the build takes several minutes.
+- **Your key:** the router reads `OPENROUTER_API_KEY` from the environment glq-code starts it
+  in. The generated routes file (`~/.glq/switchyard/routes.toml`) names the variable, never the
+  key. glq-code writes the key nowhere.
+- **What it costs:** OpenRouter bills each task it answers, at that model's rates.
+  - The router also sends a task to OpenRouter when it cannot read the local model's verdict,
+    or when the judge fails or times out (Switchyard's `fail_open` default).
+  - So the judge runs with reasoning turned off wherever the family's chat template allows it:
+    gemma-4, Qwen3.8 / Arete, Nemotron 3.5, SmolLM3 and Kolibri. GLM-5.3 and other families
+    reason before their verdict, with up to 8,192 tokens of room for it.
+- **Checks before vLLM loads:** before spending minutes on the weights, glq-code checks that:
+  - the model id is in OpenRouter's catalog and takes tool calls;
+  - the key is set;
+  - `switchyard-server` 0.4.x is installed and its port (4000, `--switchyard-port`) is free;
+  - Switchyard's own `--dry-run` accepts the routes file.
+- **pi's side:** pi gets a provider `switchyard` beside the usual `glq` one. Its window is the
+  smaller of the two models', so pi compacts before either model would refuse a turn.
+- **Seeing what was routed:** when pi exits, glq-code prints how many calls each tier answered
+  and how often the judge was asked. Switchyard logs every routed call to
+  `~/.glq/switchyard/routing.jsonl`.
+- **Your own routes file:** `--switchyard-config PATH` serves a file you wrote. It needs a route
+  with `id = "switchyard"`, and the models and threshold then come from that file alone.
+
+glq-code accepts Switchyard's 0.4 releases only: before 1.0, a minor release may change the
+routes schema.
+
+**Wiring test** (one RTX PRO 4500 32 GB, vLLM 0.33.0, Nemotron 3.5 Lightning 4 bpw, 2026-12-01).
+Both tiers pointed at the local vLLM, so no OpenRouter call was made.
+
+- **Install:** the component built `switchyard-server` in 48 s, after installing Rust through
+  rustup.
+- **Judge:** it answered with reasoning off (0 reasoning tokens) and was asked once per task,
+  not once per tool step.
+- **Routing:**
+  - a verdict the router could read kept the task local;
+  - a verdict cut to one token sent the whole task to the capable tier.
+- **Each arm:** pi answered from `hello.py`, and both processes left the GPU afterwards.
+
+**Against OpenRouter** (same box and day, `deepseek/deepseek-v4.1-flash` as the capable tier):
+
+- **The real setup:** glq-code checked the model against OpenRouter's catalog, found the key,
+  and served the generated routes file.
+- **Escalation:** forced through an unreadable verdict, OpenRouter answered a bug-fix task
+  end to end. That was 4 calls, at a provider-reported $0.00075.
+- **Self-judging:** Lightning rated every task it judged at 1.0. So, measured, it kept every
+  task local by its own verdict, even at `--switchyard-threshold 1.0`. A local model that rates
+  itself too highly hands nothing on. Pick the judge accordingly; larger local models were not
+  measured as judges.
+
+Details: `benchmarks/switchyard_glq_code/RESULT.md`.
+
 CPU-only serving on a machine that has a GPU you don't want used (no flag needed on a
 machine without one — the installer detects it):
 
@@ -225,6 +293,7 @@ Scripted — `--yes`, `--dry-run`, or no terminal at all (CI, `ssh host 'cmd'`,
 | `picode` | the pi coding agent (installs node via nvm) — run with `glq-code`, which starts a tool-calling vLLM for it and frees the GPU when pi exits | opt-in |
 | `quantize` | the deps for quantizing your own models (`glq[quantize]`) | opt-in |
 | `bench` | the deps for `glq-bench` (`glq[bench]`) — `datasets` for the quality tasks, `pandas` for the decode sweep | opt-in |
+| `switchyard` | NVIDIA's Switchyard router for `glq-code --switchyard`, built from source with cargo (installs Rust through rustup when none is new enough) — needs `picode` | opt-in |
 
 Other flags: `--dry-run` prints every command without running it; `--list` shows the
 checkpoints and exits; `--start` / `--no-start` decide the handoff without being
