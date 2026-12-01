@@ -272,3 +272,21 @@ def test_the_warning_after_a_host_bound_pick_names_host_memory():
     warning = tty.screen.split("warning:", 1)[-1]
     assert "host" in warning, warning
     assert "GPU" not in warning, "a host-memory shortfall must not be blamed on the card"
+
+
+def test_switchyard_is_offered_but_off_by_default():
+    """It builds a Rust binary from source (installing Rust when absent) and exists to route
+    work to a paid service, so an unattended install must not pick it."""
+    assert "switchyard" in P.COMPONENTS
+    assert "switchyard" not in P.DEFAULT_COMPONENTS
+    names = list(P.COMPONENTS)
+    tty = _Tty(f"{names.index('switchyard') + 1}\n")
+    assert "switchyard" in P.select_components(P.DEFAULT_COMPONENTS, tty=tty)
+
+
+def test_the_menu_descriptions_line_up_whatever_the_longest_name():
+    tty = _Tty("\n")
+    P.select_components(P.DEFAULT_COMPONENTS, tty=tty)
+    rows = [ln for ln in tty.screen.splitlines() if ln.startswith("  [")]
+    starts = {ln.index(P.COMPONENTS[name]) for ln, name in zip(rows, P.COMPONENTS)}
+    assert len(rows) == len(P.COMPONENTS) and len(starts) == 1, rows

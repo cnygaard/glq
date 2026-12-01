@@ -62,6 +62,14 @@ def _pi_resolvable() -> bool:
         return False
 
 
+def _switchyard_resolvable():
+    """`(path, version)` of the switchyard-server glq-code would run, `(None, None)` when
+    there is none. The same lookup and version read glq-code itself makes."""
+    from glq import switchyard as sy
+    binary = sy.find_server()
+    return (str(binary), sy.server_version(binary)) if binary else (None, None)
+
+
 def _plugin_registered() -> bool:
     """Is the `glq` plugin visible in the entry-point group vLLM reads?
 
@@ -139,6 +147,7 @@ def run_checks(components, *, glq_importable=_glq_importable,
                pi_resolvable=_pi_resolvable,
                cpu_kernels_available=_cpu_kernels_available,
                vllm_version=_vllm_version,
+               switchyard_resolvable=_switchyard_resolvable,
                device=None) -> list[Check]:
     """Assert the install can actually do what the next-steps text is about to promise."""
     checks: list[Check] = []
@@ -180,6 +189,22 @@ def run_checks(components, *, glq_importable=_glq_importable,
             "the pi coding agent is installed — glq-code can run it" if have else
             "pi is not resolvable — glq-code cannot run. Fix: re-run install.sh with "
             "the picode component" + (f" ({err})" if err else "")))
+
+    if "switchyard" in components:
+        from glq import switchyard as sy
+        (path, version), err = _safe(switchyard_resolvable, (None, None))
+        ok = bool(path) and sy.version_supported(version)
+        if ok:
+            detail = f"{path} {version} — glq-code --switchyard can start it"
+        elif path:
+            detail = (f"{path} reports {version or 'no readable version'}, and glq-code "
+                      f"--switchyard runs {sy.SWITCHYARD_VERSION} only. Fix: "
+                      f"{sy.CARGO_INSTALL}")
+        else:
+            detail = ("switchyard-server is not installed, so glq-code --switchyard cannot "
+                      "start. Fix: glq-setup --components switchyard"
+                      + (f" ({err})" if err else ""))
+        checks.append(Check("switchyard-server resolvable", ok, detail))
 
     if device == "cpu":
         # A deliberate cpu install: the CUDA rows are not this install's serving path,
