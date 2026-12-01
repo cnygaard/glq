@@ -21,9 +21,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlparse
 
 from glq import fit
+from glq import switchyard as sy
 from glq.chat import (DEFAULT_BASE_URL, _available_ram_bytes, _gpu_name,
                       _installed_config, _model_max_len, _ram_bytes,
                       _server_port, _swap_bytes, _vram_bytes, add_dspark_flags,
@@ -37,9 +41,9 @@ from glq.installer.recommend import PREFERRED_FAMILIES
 from glq.supervisor import (DEFAULT_READY_TIMEOUT,
                             WINDOW_OFFLOAD_MAX_EXTRA_GIB, VllmSupervisor,
                             _compute_cap)
-from glq.tooling import (ensure_gemma4_template, pi_adapter, pi_model_fields,
-                         plugin_vllm, required_plugin, role_serve_args,
-                         serving_gpus, unsupported_gpu)
+from glq.tooling import (ensure_gemma4_template, judge_request, pi_adapter,
+                         pi_model_fields, plugin_vllm, required_plugin,
+                         role_serve_args, serving_gpus, unsupported_gpu)
 
 #: The window a coding session falls back to when the card cannot be sized — a CPU box, or
 #: a `--model` whose config we could not read. A coding agent carries file contents, diffs
@@ -116,6 +120,10 @@ _EPILOG = """examples:
   glq-code -- --continue                 = pi --continue   (resume the last session)
   glq-code -- --resume                   = pi --resume     (pick a session to resume)
   glq-code --max-model-len 65536 -- -c   glq-code's own flags first, pi's after `--`
+  glq-code --switchyard --switchyard-model <openrouter id>
+                                         route each task: the local model, or an
+                                         OpenRouter model when the local one rates
+                                         the task beyond it (needs OPENROUTER_API_KEY)
 
 Everything after `--` is handed to pi verbatim; run `pi --help` for its flags. Note they
 take two dashes or one letter -- `--resume` or `-r`, never `-resume`."""
@@ -251,6 +259,149 @@ def _pick_model(cfg, *, current=None):
     return picked.repo_id, tty is not None
 
 
+def _unit_interval(text: str) -> float:
+    """argparse type for `--switchyard-threshold`: a probability, 0 to 1 inclusive."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not 0.0 <= value <= 1.0:                 # NaN fails both comparisons, so it lands here
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1")
+    return value
+
+
+def _tcp_port(text: str) -> int:
+    """argparse type for `--switchyard-port`."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port number") from None
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"{value} is outside 1-65535")
+    return value
+
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+_SWITCHYARD_SETTINGS = ("switchyard_model", "switchyard_threshold", "switchyard_port",
+                        "switchyard_config")
+
+
+def _own_routes(path: Path):
+    """`(context_window | None, None)` for a routes file of the user's, or `(None, error)`.
+
+    Only what glq-code itself depends on is checked here: pi asks Switchyard for the model
+    `switchyard`, so the file needs a route of that id. Everything else is Switchyard's dry run.
+    """
+    try:
+        doc = tomllib.loads(path.read_text())
+    except OSError as exc:
+        return None, f"cannot read the routes file {path}: {exc.strerror or exc}"
+    except tomllib.TOMLDecodeError as exc:
+        return None, f"the routes file {path} is not valid TOML: {exc}"
+    routes = doc.get("routes") if isinstance(doc.get("routes"), dict) else {}
+    route = next((r for r in routes.values()
+                  if isinstance(r, dict) and r.get("id") == sy.ROUTE_ID), None)
+    if route is None:
+        return None, (f'the routes file {path} has no route with id = "{sy.ROUTE_ID}".\n'
+                      f'  pi asks Switchyard for the model "{sy.ROUTE_ID}", so glq-code needs a '
+                      f"route of that id.")
+    ctx = route.get("context_window")
+    return (ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None), None
+
+
+def _switchyard_preflight(args, cfg):
+    """Everything `--switchyard` needs, checked before vLLM loads: `(plan, None)` or
+    `(None, error)`.
+
+    Each of these would otherwise fail after minutes of weight loading, or worse, quietly: a
+    capable-tier id OpenRouter does not list fails every escalated task, and only those.
+    """
+    own = Path(args.switchyard_config).expanduser() if args.switchyard_config else None
+    slug = ctx = None
+    if own is not None:
+        for flag, value in (("--switchyard-model", args.switchyard_model),
+                            ("--switchyard-threshold", args.switchyard_threshold)):
+            if value is not None:
+                return None, (f"{flag} cannot be combined with --switchyard-config: the models "
+                              f"and the threshold come from your routes file ({own}).")
+        ctx, err = _own_routes(own)
+        if err:
+            return None, err
+    else:
+        slug = args.switchyard_model or cfg.get("switchyard_model")
+        if not slug:
+            return None, ("--switchyard needs the OpenRouter model to send a task to when the "
+                          "local model rates it beyond itself.\n  Pass --switchyard-model <id>, "
+                          "with an id from https://openrouter.ai/models, or set "
+                          "switchyard_model in glq's config.json.\n  There is no default: "
+                          "models bill differently.")
+        if not (os.environ.get(sy.OPENROUTER_KEY_ENV) or "").strip():
+            key = sy.OPENROUTER_KEY_ENV
+            return None, (f"{key} is not set. Switchyard reads it from the environment glq-code "
+                          f"starts it with; glq-code never writes it to disk.\n"
+                          f"  read -rs {key} && export {key}    # keeps it out of shell history")
+
+    binary = sy.find_server()
+    if binary is None:
+        return None, (f"{sy.SERVER_BIN} is not installed. Install the switchyard component:\n"
+                      f"  glq-setup --components switchyard\n"
+                      f"or build it with Rust 1.96.1 or newer:\n  {sy.CARGO_INSTALL}")
+    version = sy.server_version(binary)
+    if not sy.version_supported(version):
+        return None, (f"{binary} reports version {version or '(unreadable)'}; glq-code is written "
+                      f"for Switchyard {sy.SWITCHYARD_VERSION}, and before 1.0 a minor release "
+                      f"may change the routes file.\n  {sy.CARGO_INSTALL}")
+
+    port = args.switchyard_port or sy.DEFAULT_PORT
+    vllm = urlparse(args.base_url)
+    if port == _server_port(args.base_url) and (vllm.hostname or "") in _LOCAL_HOSTS:
+        return None, (f"--switchyard-port {port} is vLLM's port ({args.base_url}); pick "
+                      f"another.")
+    if sy.port_in_use(port):
+        return None, (f"something already answers on 127.0.0.1:{port}. glq-code starts its own "
+                      f"router and never reuses one; pass --switchyard-port <free port>.")
+
+    if slug:
+        status, ctx, tools = sy.openrouter_model(slug)
+        if status == "missing":
+            return None, (f"OpenRouter's catalog does not list {slug}. Model ids are on "
+                          f"https://openrouter.ai/models, in the provider/name form.")
+        if status == "ok" and not tools:
+            return None, (f"{slug} does not take tool calls on OpenRouter (`tools` is not among "
+                          f"its supported parameters), and pi sends tools on every turn.")
+        if status == "unreachable":
+            print(f"  warning: could not check {slug} against OpenRouter's catalog "
+                  f"({sy.OPENROUTER_MODELS_URL}).\n  Going on with the id as given; pi's "
+                  f"window is the local model's alone.", file=sys.stderr)
+
+    threshold = (args.switchyard_threshold if args.switchyard_threshold is not None
+                 else sy.DEFAULT_THRESHOLD)
+    return SimpleNamespace(binary=binary, slug=slug, ctx=ctx, port=port, threshold=threshold,
+                           own=own), None
+
+
+def _switchyard_banner(plan, router, *, model, cfg_path, judge_tokens, judge_off, window):
+    """What the router will do with this session, said once before vLLM loads."""
+    head = f"  switchyard: pi -> {router.base_url}/v1, route \"{sy.ROUTE_ID}\""
+    if plan.own is not None:
+        lines = [f"{head}, from your routes file {cfg_path}.",
+                 "  glq-code did not check which models it names or what they cost."]
+    else:
+        judge = ("reasoning off for the verdict" if judge_off else
+                 f"it reasons before its verdict: up to {judge_tokens} tokens per new task")
+        lines = [f"{head}.",
+                 f"    local    {model}",
+                 f"             answers, and judges each new task ({judge})",
+                 f"    capable  {plan.slug} on OpenRouter, billed to your OpenRouter account",
+                 f"  A task stays local when the judge rates p_solve >= {plan.threshold}. A "
+                 f"verdict it cannot read,",
+                 f"  or a judge that fails, sends the task to {plan.slug}.",
+                 f"  routes: {cfg_path}"]
+    lines.append(f"  router log: {sy.log_path()}   routing log: {sy.routing_log_path()}")
+    lines.append(f"  pi window: {window} tokens")
+    print("\n".join(lines), file=sys.stderr)
+
+
 def main(argv=None) -> int:
     cfg = _installed_config()
     # allow_abbrev=False because prefix matching SILENTLY redirects abbreviated pi flags into
@@ -303,6 +454,24 @@ def main(argv=None) -> int:
                         "thinking off (/thinking off). Default OFF: it was "
                         "trained on Qwen3.8-27B's bf16 weights and has not been evaluated on "
                         "these builds.")
+    # Off unless asked for by name: the router can send work to a paid model. Every other
+    # --switchyard-* flag is refused without it, rather than quietly ignored.
+    p.add_argument("--switchyard", action="store_true",
+                   help="route pi through NVIDIA's Switchyard: the served model answers and "
+                        "judges each new task, and a task it rates beyond itself goes to "
+                        "--switchyard-model on OpenRouter (billed there; needs "
+                        "OPENROUTER_API_KEY and the switchyard component)")
+    p.add_argument("--switchyard-model", default=None, metavar="ID",
+                   help="the OpenRouter model id for tasks the local model hands on (no "
+                        "default; or switchyard_model in glq's config.json)")
+    p.add_argument("--switchyard-threshold", type=_unit_interval, default=None, metavar="P",
+                   help=f"the lowest p_solve the judge must give a task for it to stay local "
+                        f"(default {sy.DEFAULT_THRESHOLD}; higher sends more to OpenRouter)")
+    p.add_argument("--switchyard-port", type=_tcp_port, default=None, metavar="PORT",
+                   help=f"the router's port on 127.0.0.1 (default {sy.DEFAULT_PORT})")
+    p.add_argument("--switchyard-config", default=None, metavar="PATH",
+                   help=f"serve your own Switchyard routes file instead of the generated one; "
+                        f"it needs a route with id = \"{sy.ROUTE_ID}\"")
     p.add_argument("--ready-timeout", type=positive_seconds,
                    default=DEFAULT_READY_TIMEOUT, metavar="SECONDS")
     p.add_argument("--no-serve", dest="serve", action="store_false",
@@ -314,6 +483,15 @@ def main(argv=None) -> int:
     p.add_argument("pi_args", nargs=argparse.REMAINDER,
                    help="everything after `--` goes to pi verbatim")
     args = p.parse_args(argv)
+
+    if not args.switchyard:
+        _given = [f"--{k.replace('_', '-')}" for k in _SWITCHYARD_SETTINGS
+                  if getattr(args, k) is not None]
+        if _given:
+            print(f"error: {', '.join(_given)} only applies with --switchyard, which is off "
+                  f"unless named:\n  the router can send work to a paid model.",
+                  file=sys.stderr)
+            return 2
 
     explicit_model = args.model is not None
     picked_interactively = False
@@ -424,6 +602,14 @@ def main(argv=None) -> int:
     if _mtp_err:
         print(f"error: {_mtp_err}", file=sys.stderr)
         return 2
+    # Last of the cheap guards because it is the one that reaches the network (OpenRouter's
+    # catalog), and still before the supervisor: each refusal here saves a weight load.
+    _sw_plan = None
+    if args.switchyard:
+        _sw_plan, _sw_err = _switchyard_preflight(args, cfg)
+        if _sw_err:
+            print(f"error: {_sw_err}", file=sys.stderr)
+            return 2
     # One value for both knobs, so what the server admits and what the window was priced for
     # can never disagree. Letting them drift is how a pool sized for one request ends up
     # admitting eight.
@@ -551,14 +737,54 @@ def main(argv=None) -> int:
     # levels (it showed "off" with none to pick); pi's display `name` says the adapter is on.
     # pi sends its level on every request, over the server's thinking-off default; at `off`
     # that is how the adapter was trained and measured.
+    # The router, built here and started inside the supervisor's lifetime (it forwards to
+    # vLLM). Its routes file needs the served window and the served id, so this comes after the
+    # plan; Switchyard's own dry run still rejects a bad file before vLLM loads.
+    router = None
+    if _sw_plan is not None:
+        # pi compacts at one window for both tiers, so it gets the smaller: past the OpenRouter
+        # model's, an escalated turn would be refused (Switchyard's pi guide says the same).
+        _route_window = (min(supervisor.max_model_len, _sw_plan.ctx) if _sw_plan.ctx
+                         else supervisor.max_model_len)
+        _judge_body, _judge_tokens = judge_request(args.model)
+        if _sw_plan.own is not None:
+            _routes_path = _sw_plan.own
+        else:
+            _routes_path = sy.write_routes(sy.routes_path(), sy.routes_toml(
+                local_base_url=args.base_url, local_model=pi_model,
+                capable_model=_sw_plan.slug, judge_body=_judge_body,
+                judge_max_tokens=_judge_tokens, threshold=_sw_plan.threshold,
+                context_window=_route_window))
+        # The environment, key included, is how the key reaches the router: never argv, never
+        # the routes file (which names the variable only).
+        _sw_env = dict(os.environ)
+        _ok, _out = sy.dry_run(_sw_plan.binary, _routes_path, env=_sw_env)
+        if not _ok:
+            print(f"error: Switchyard rejected the routes file {_routes_path}:\n{_out}",
+                  file=sys.stderr)
+            return 2
+        router = sy.SwitchyardServer(binary=_sw_plan.binary, config=_routes_path,
+                                     port=_sw_plan.port, env=_sw_env)
+        _switchyard_banner(_sw_plan, router, model=pi_model, cfg_path=_routes_path,
+                           judge_tokens=_judge_tokens, judge_off=bool(_judge_body),
+                           window=_route_window)
+
     fields = pi_model_fields(args.model)
     if adapter is not None:
         fields["name"] = adapter.display_name(args.model)
-    write_pi_models(Path.home() / ".pi" / "agent" / "models.json",
+    _pi_config = Path.home() / ".pi" / "agent" / "models.json"
+    write_pi_models(_pi_config,
                     args.base_url, [pi_model],
                     context_window=supervisor.max_model_len,
                     max_tokens=pi_max_tokens(supervisor.max_model_len),
                     model_fields={pi_model: fields})
+    if router is not None:
+        # A provider of its own beside `glq`, so `pi --provider glq` still reaches vLLM
+        # directly. No per-family reasoning levels: the two tiers take different controls.
+        write_pi_models(_pi_config, router.base_url + "/v1", [sy.ROUTE_ID],
+                        context_window=_route_window,
+                        max_tokens=pi_max_tokens(_route_window),
+                        provider=sy.PI_PROVIDER, compat=sy.PI_COMPAT)
 
     # `kill` and a closed terminal end the process without unwinding the context
     # manager below; turn them into SystemExit so the server still comes down.
@@ -600,8 +826,24 @@ def main(argv=None) -> int:
         # child's PATH or the shebang cannot resolve node.
         env = {**os.environ,
                "PATH": f"{pi.parent}{os.pathsep}{os.environ.get('PATH', '')}"}
-        return _run_pi([str(pi), "--provider", "glq", "--model", pi_model,
-                        *passthrough], env)
+        if router is None:
+            return _run_pi([str(pi), "--provider", "glq", "--model", pi_model,
+                            *passthrough], env)
+        try:
+            router.start()              # stops itself if it never becomes ready
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        try:
+            return _run_pi([str(pi), "--provider", sy.PI_PROVIDER, "--model", sy.ROUTE_ID,
+                            *passthrough], env)
+        finally:
+            try:
+                _snap = sy.stats(router.base_url)
+                if _snap is not None:
+                    print(sy.stats_line(_snap), file=sys.stderr)
+            finally:
+                router.stop()
 
 
 if __name__ == "__main__":
