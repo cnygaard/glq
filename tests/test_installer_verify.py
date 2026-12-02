@@ -23,7 +23,7 @@ from glq.installer import verify as V  # noqa: E402
 
 def _probes(glq=True, glq_vllm=True, plugin=True, cuda=True, kernels=(True, None),
             quantize_deps=True, pi=True, cpu_kernels=(True, "loaded (isa=avx2)"),
-            vllm_version="0.29.0"):
+            vllm_version="0.29.0", switchyard=("/h/.cargo/bin/switchyard-server", "0.4.0")):
     """Every probe `run_checks` accepts, so a check never reaches the real machine.
 
     This used to supply five of nine. The rest fell through to the module-level defaults —
@@ -46,6 +46,7 @@ def _probes(glq=True, glq_vllm=True, plugin=True, cuda=True, kernels=(True, None
         "pi_resolvable": lambda: pi,
         "cpu_kernels_available": lambda: cpu_kernels,
         "vllm_version": lambda: vllm_version,
+        "switchyard_resolvable": lambda: switchyard,
     }
 
 
@@ -353,3 +354,32 @@ def test_an_UNDECLARED_cuda_wheel_without_a_gpu_still_HARD_FAILS():
     row = next(c for c in checks if "vllm backend" in c.name)
     assert not row.ok and not row.warning_only
     assert not V.all_ok(checks)
+
+
+def _sy_row(checks):
+    return [c for c in checks if "switchyard" in c.name]
+
+
+def test_the_switchyard_component_checks_the_router_resolves():
+    checks = V.run_checks(("core", "switchyard"),
+                          **_probes(switchyard=("/h/.cargo/bin/switchyard-server", "0.4.0")))
+    row = _sy_row(checks)
+    assert len(row) == 1 and row[0].ok and "0.4.0" in row[0].detail
+
+
+def test_a_missing_router_fails_the_install_and_names_the_fix():
+    row = _sy_row(V.run_checks(("core", "switchyard"), **_probes(switchyard=(None, None))))
+    assert len(row) == 1 and not row[0].ok and not row[0].warning_only
+    assert "--components switchyard" in row[0].detail
+
+
+def test_a_router_of_another_version_fails_the_install():
+    """glq-code refuses any Switchyard but 0.4.x; an install that passed with 0.5 would hand
+    the user a command that refuses to start."""
+    row = _sy_row(V.run_checks(("core", "switchyard"),
+                               **_probes(switchyard=("/usr/bin/switchyard-server", "0.5.0"))))
+    assert not row[0].ok and "0.5.0" in row[0].detail and "0.4.0" in row[0].detail
+
+
+def test_no_switchyard_component_no_router_check():
+    assert not _sy_row(V.run_checks(("core", "vllm"), **_probes()))

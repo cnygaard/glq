@@ -215,6 +215,46 @@ def test_write_pi_models_passes_the_fields_through_and_keeps_other_providers(tmp
         "id": "org/a", "contextWindow": 8192, "maxTokens": 4096, **_THINKING}
 
 
+# ---- a second provider: glq-code --switchyard ---------------------------------------------
+
+_SY_COMPAT = {"supportsDeveloperRole": False, "sendSessionAffinityHeaders": True,
+              "sessionAffinityFormat": "openrouter"}
+
+
+def test_a_router_provider_sits_beside_glq_and_the_user_s_own(tmp_path):
+    """`glq-code --switchyard` writes the usual `glq` entry, then a `switchyard` one pointing at
+    the router. Neither may touch the other, nor the user's own providers."""
+    path = tmp_path / "models.json"
+    path.write_text(json.dumps({"providers": {
+        "anthropic": {"apiKey": "sk-theirs", "models": [{"id": "claude"}]}}}))
+    C.write_pi_models(path, "http://127.0.0.1:8000/v1", [MODEL], context_window=65536,
+                      max_tokens=32768)
+    C.write_pi_models(path, "http://127.0.0.1:4000/v1", ["switchyard"], context_window=32768,
+                      max_tokens=16384, provider="switchyard", compat=_SY_COMPAT)
+    doc = json.loads(path.read_text())
+    assert set(doc["providers"]) == {"anthropic", "glq", "switchyard"}
+    assert doc["providers"]["anthropic"]["apiKey"] == "sk-theirs"
+    assert doc["providers"]["glq"]["baseUrl"] == "http://127.0.0.1:8000/v1"
+    sy = doc["providers"]["switchyard"]
+    assert sy == {"baseUrl": "http://127.0.0.1:4000/v1", "api": "openai-completions",
+                  "apiKey": "glq", "compat": _SY_COMPAT,
+                  "models": [{"id": "switchyard", "contextWindow": 32768,
+                              "maxTokens": 16384}]}
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_no_compat_means_no_compat_key():
+    """The plain `glq` entry stays exactly as before."""
+    assert "compat" not in C.pi_models_json("http://x/v1", ["org/m"])["providers"]["glq"]
+
+
+def test_the_compat_block_is_a_copy(tmp_path):
+    compat = dict(_SY_COMPAT)
+    doc = C.pi_models_json("http://x/v1", ["switchyard"], provider="switchyard", compat=compat)
+    doc["providers"]["switchyard"]["compat"]["supportsDeveloperRole"] = True
+    assert compat["supportsDeveloperRole"] is False
+
+
 # ---- per-command model defaults (glq-code → Qwen, glq-chat → gemma-4) ------------------
 
 def test_config_records_per_command_models(tmp_path):

@@ -200,6 +200,10 @@ class ModelProfile:
     pi_thinking: dict | None = None
     #: A LoRA trained for pi on this family's base weights, for `glq-code --pi-adapter`.
     pi_adapter: PiAdapter | None = None
+    #: Request fields that turn this family's reasoning off for one call, for the Switchyard
+    #: judge (`judge_request`). Set only where the chat template's switch was read: a field the
+    #: template ignores leaves the model reasoning, and its verdict may then never be read.
+    thinking_off: dict | None = None
 
 
 _GEMMA4 = ModelProfile(
@@ -215,6 +219,10 @@ _GEMMA4 = ModelProfile(
     # glq-code has to pass this to make it think at all, and why glq-chat gets no reasoning
     # block from it.
     chat_template_kwargs={"enable_thinking": True},
+    # The tool template reads `enable_thinking` at lines 171, 174 and 328, default false. A
+    # request's own `chat_template_kwargs` overrides the server default above key by key
+    # (vLLM `renderers/params.py` `merge_kwargs`), so one call can still turn it off.
+    thinking_off={"chat_template_kwargs": {"enable_thinking": False}},
     # The values glq-chat was already shipping.
     sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 64},
     # gemma-4 is NOT `text_only`, although the flag works there (vLLM 0.32.0,
@@ -380,6 +388,9 @@ _QWEN38_27B = dataclasses.replace(
             },
         },
     },
+    # The same switch pi's "off" level sets: `enable_thinking is false` closes the think block
+    # (chat_template.jinja line 165 in Arete-27B's snapshot, 169 in Qwen3.8-27B's).
+    thinking_off={"chat_template_kwargs": {"enable_thinking": False}},
     # harness-hub/Qwen3.8-27B-pi-adapted: a PEFT LoRA (r 32, alpha 64, Apache-2.0) trained with
     # RL on Qwen3.8-27B's bf16 weights to drive pi, thinking off. Its card reports 55.8% against
     # the base model's 39.5% on Terminal-Bench 2.1 under pi (86 graded tasks, one attempt each).
@@ -420,6 +431,10 @@ _SMOLLM3 = ModelProfile(
     # is the pairing the Terminal-Bench integration validated end to end — don't drift it as a
     # side effect of Qwen changes.
     tool_parser="hermes",
+    # The template defaults `enable_thinking` to true (quoted in the bench-quality skill), and
+    # with no reasoning parser here the thought lands in `content`. `enable_thinking=False` is
+    # its documented no-think switch.
+    thinking_off={"chat_template_kwargs": {"enable_thinking": False}},
     # SmolLM3's card asks for 0.6 and specifies NO top_k, so none is emitted. Leaving the key
     # out is not the same as sending 0: it keeps whatever the checkpoint's own
     # generation_config.json says, which is the thing we have no reason to overrule.
@@ -446,6 +461,8 @@ _KOLIBRI = ModelProfile(
     # assert something the model already does. No `chat_template` either — Kolibri's ships
     # with the plugin rather than living in vLLM's examples directory.
     tool_parser="kolibri1", reasoning_parser="kolibri1", thinks_by_default=True,
+    # That per-request switch, for a call that must answer without reasoning.
+    thinking_off={"reasoning_effort": "none"},
     # Kolibri 1's card: 1.0 / 0.97 / 128. The 128 is again the point — pi cannot send top_k
     # at all, so an unpinned one silently becomes vLLM's default.
     sampling={"temperature": 1.0, "top_p": 0.97, "top_k": 128},
@@ -504,6 +521,9 @@ _NEMOTRON_35 = ModelProfile(
     # (`enable_thinking` defaults to True; the prompt ends in `<think>\n`). Serving in bf16
     # matters more here than any flag (fp16 skips the reasoning; see `_NEMOTRON`).
     tool_parser="qwen3_coder", reasoning_parser="nemotron_v3", thinks_by_default=True,
+    # The template's switch for one call: Lightning's chat_template.jinja sets the default at
+    # line 12 and reads it at 185, Super-VL's at 65 and 241.
+    thinking_off={"chat_template_kwargs": {"enable_thinking": False}},
     # Nemotron 3.5's card: 1.0 / 0.95 in every example, reasoning on or off, and no top_k.
     sampling={"temperature": 1.0, "top_p": 0.95},
     fp16_unsafe=True,
@@ -1013,6 +1033,34 @@ def pi_model_fields(model_id: str) -> dict:
     """
     p = profile_for(model_id, "template")
     return copy.deepcopy(p.pi_thinking) if p is not None and p.pi_thinking else {}
+
+
+#: The Switchyard judge's output budget with its reasoning off: the verdict is one JSON object
+#: of four short fields (`crux`, `primary_rule`, `capability_boundary`, `p_solve`).
+_JUDGE_TOKENS = 1024
+#: ...and when it may reason first. Switchyard's own default is 4096; a verdict cut off
+#: mid-reasoning is unreadable, and Switchyard sends an unreadable verdict to the capable tier.
+_JUDGE_TOKENS_REASONING = 8192
+
+
+def judge_request(model_id: str) -> tuple[dict, int]:
+    """`(extra request fields, max output tokens)` for this model as the Switchyard judge.
+
+    Switchyard 0.4.0 reads the verdict from the message `content` only. With the family's
+    reasoning off (`ModelProfile.thinking_off`) the verdict is all the model writes. A family
+    with a known tool setup that does not reason needs nothing. Anything else may reason first,
+    so it gets room to: its reasoning parser moves the thought out of `content`.
+
+    Matched on the name, like `pi_model_fields`: the switch is a chat-template fact. A copy,
+    because the table is shared by every caller.
+    """
+    p = profile_for(model_id, "template")
+    if p is not None and p.thinking_off:
+        return copy.deepcopy(p.thinking_off), _JUDGE_TOKENS
+    if (p is not None and p.tool_parser and not p.thinks_by_default
+            and not p.chat_template_kwargs):
+        return {}, _JUDGE_TOKENS
+    return {}, _JUDGE_TOKENS_REASONING
 
 
 def dspark_drafter(model_id: str) -> str | None:

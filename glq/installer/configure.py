@@ -11,6 +11,7 @@ existing document and replaces only the `glq` provider — never rewrites the fi
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ def pi_models_json(base_url: str, model_ids,
                    context_window=None, max_tokens=None,
                    provider: str = PROVIDER,
                    api_key: str = API_KEY_PLACEHOLDER,
-                   model_fields=None) -> dict:
+                   model_fields=None, compat=None) -> dict:
     """The provider block for pi, in the shape of `examples/pi/models.json`.
 
     `provider`/`api_key` are overridable so the harbor bench agent — which names its provider
@@ -80,6 +81,9 @@ def pi_models_json(base_url: str, model_ids,
 
     `model_fields` maps a model id to extra pi fields for its entry, such as its family's
     reasoning levels (`tooling.pi_model_fields`). They never replace the id or the limits.
+
+    `compat` is pi's provider-level compatibility block, for a provider that is not a plain
+    vLLM: `glq-code --switchyard` points one at the Switchyard router (`switchyard.PI_COMPAT`).
     """
     def entry(m):
         e = {"id": m,
@@ -97,6 +101,7 @@ def pi_models_json(base_url: str, model_ids,
         "baseUrl": base_url,
         "api": "openai-completions",       # the dialect vLLM's server speaks
         "apiKey": api_key,
+        **({"compat": copy.deepcopy(compat)} if compat else {}),
         "models": [entry(m) for m in model_ids],
     }}}
 
@@ -113,8 +118,10 @@ def _write_private_json(path: Path, doc: dict) -> None:
 
 
 def write_pi_models(path, base_url: str, model_ids,
-                    context_window=None, max_tokens=None, model_fields=None) -> None:
-    """Merge the `glq` provider into an existing pi config, preserving the others.
+                    context_window=None, max_tokens=None, model_fields=None,
+                    provider: str = PROVIDER, compat=None) -> None:
+    """Merge one provider (`glq` unless named) into an existing pi config, preserving the
+    others.
 
     An unreadable existing file is copied to `<name>.bak` before being replaced: we cannot
     merge into truncated JSON, but deleting a user's config without a copy is not ours to do.
@@ -133,9 +140,10 @@ def write_pi_models(path, base_url: str, model_ids,
             backup.write_bytes(path.read_bytes())
             os.chmod(backup, 0o600)
 
-    doc["providers"][PROVIDER] = pi_models_json(
+    doc["providers"][provider] = pi_models_json(
         base_url, model_ids, context_window=context_window,
-        max_tokens=max_tokens, model_fields=model_fields)["providers"][PROVIDER]
+        max_tokens=max_tokens, model_fields=model_fields, provider=provider,
+        compat=compat)["providers"][provider]
     _write_private_json(path, doc)
 
 

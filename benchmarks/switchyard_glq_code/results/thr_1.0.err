@@ -1,0 +1,19 @@
+  switchyard: pi -> http://127.0.0.1:4000/v1, route "switchyard", from your routes file /opt/dlami/nvme/switchyard_e2e/routes_thr_1.0.toml.
+  glq-code did not check which models it names or what they cost.
+  router log: /home/ubuntu/.glq/switchyard.log   routing log: /home/ubuntu/.glq/switchyard/routing.jsonl
+  pi window: 262144 tokens
+  starting vLLM for xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw
+    reserving 88% of VRAM for the weights and KV cache, with a 262144 token context (sized from KV headroom at 1 concurrent request; --max-model-len overrides)
+    the first run downloads the weights (~18.2 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm.log
+  [   6s] (APIServer pid=18193) INFO 12-01 22:10:07 [startup.py:96] non-default args: {'model_tag': 'xv...
+  [  12s] W1201 22:10:12.723000 18301 torch/_library/opaque_object.py:211] typ='value' is deprecated, u...
+  [  18s] Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+  [  24s] (EngineCore pid=18301) INFO 12-01 22:10:25 [monitor.py:62] [backbone] torch.compile took 0.52...
+  [  30s] (EngineCore pid=18301) INFO 12-01 22:10:25 [monitor.py:62] [backbone] torch.compile took 0.52...
+  [  36s] (EngineCore pid=18301) INFO 12-01 22:10:36 [mamba_mixer2.py:623] Warming up Mamba2 SSD Triton...
+  [  42s] Capturing CUDA graphs (PIECEWISE):   0%|          | 0/2 [00:00<?, ?it/s]
+  [  48s] (APIServer pid=18193) WARNING 12-01 22:10:49 [model.py:1907] Default vLLM sampling parameters...
+  ready in 50s — http://127.0.0.1:8000/v1
+switchyard: local answered 2 calls (xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw); the judge was asked 1 times
+  stopping vLLM — the GPU is free again

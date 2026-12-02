@@ -1,0 +1,21 @@
+  switchyard: pi -> http://127.0.0.1:4000/v1, route "switchyard".
+    local    xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw
+             answers, and judges each new task (reasoning off for the verdict)
+    capable  deepseek/deepseek-v4.1-flash on OpenRouter, billed to your OpenRouter account
+  A task stays local when the judge rates p_solve >= 1.0. A verdict it cannot read,
+  or a judge that fails, sends the task to deepseek/deepseek-v4.1-flash.
+  routes: /home/ubuntu/.glq/switchyard/routes.toml
+  router log: /home/ubuntu/.glq/switchyard.log   routing log: /home/ubuntu/.glq/switchyard/routing.jsonl
+  pi window: 262144 tokens
+  starting vLLM for xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw
+    reserving 88% of VRAM for the weights and KV cache, with a 262144 token context (sized from KV headroom at 1 concurrent request; --max-model-len overrides)
+    the first run downloads the weights (~18.2 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm.log
+  [   6s] (APIServer pid=22435) INFO 12-01 22:35:29 [startup.py:96] non-default args: {'model_tag': 'xv...
+  [  12s] W1201 22:35:34.426000 22635 torch/_library/opaque_object.py:211] typ='value' is deprecated, u...
+  [  18s] Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+  [  24s] (EngineCore pid=22635) INFO 12-01 22:35:47 [mamba_mixer2.py:623] Warming up Mamba2 SSD Triton...
+  [  30s] (EngineCore pid=22635) INFO 12-01 22:35:53 [kernel_warmup.py:371] Running FlashInfer autotune...
+  ready in 36s — http://127.0.0.1:8000/v1
+switchyard: local answered 6 calls (xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw); the judge was asked 1 times
+  stopping vLLM — the GPU is free again

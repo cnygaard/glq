@@ -140,6 +140,7 @@ def _snapshot(model_id: str, templates_dir: Path) -> dict:
         "preferred_dtype": {d: T.preferred_dtype(model_id, d) for d in ("cuda", "cpu", "rocm")},
         "kv_cost": kv_cost(model_id),
         "pi_adapter": _adapter_fields(T.pi_adapter(model_id)),
+        "judge_request": T.judge_request(model_id),
     })
 
 
@@ -302,13 +303,14 @@ def test_the_qwen38_27b_line_prices_kv_at_or_above_every_measurement(model):
 
 def test_the_qwen38_27b_line_changes_only_its_measured_figures():
     """Tool parser, reasoning, sampling, dtype: everything but the measured KV cost, the
-    runtime overhead and pi's reasoning levels (read from this line's own chat template, below)
-    stays the Qwen profile's."""
+    runtime overhead, pi's reasoning levels and the judge's thinking switch (both read from
+    this line's own chat template) stays the Qwen profile's."""
     import dataclasses
 
     from glq.tooling import _QWEN, profile_for
     p = profile_for("NousResearch/Arete-27B", "template")
-    skip = {"family", "match", "kv_cost", "runtime_overhead", "pi_thinking", "pi_adapter"}
+    skip = {"family", "match", "kv_cost", "runtime_overhead", "pi_thinking", "pi_adapter",
+            "thinking_off"}
     for field in dataclasses.fields(p):
         if field.name not in skip:
             assert getattr(p, field.name) == getattr(_QWEN, field.name), field.name
@@ -386,6 +388,66 @@ def test_the_fields_are_a_copy_of_the_table():
     m = "NousResearch/Arete-27B"
     pi_model_fields(m)["compat"]["chatTemplateKwargs"]["preserve_thinking"] = False
     assert pi_model_fields(m)["compat"]["chatTemplateKwargs"]["preserve_thinking"] is True
+
+
+# ---- the Switchyard judge: its verdict must land in `content` ----------------------------------
+#
+# Switchyard 0.4.0 reads the judge's JSON from the message `content` only, and sends a task whose
+# verdict it cannot read to the capable tier, which is the paid one
+# (`docs/routing_algorithms/llm_classifier_routing.md`). So the judge's call turns the family's
+# reasoning off where its template has a switch, and gets room to reason first where it has none.
+
+_NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+@pytest.mark.parametrize("model,body", [
+    # chat_template.jinja lines that read the switch, in the snapshots on hand (2026-11-30):
+    # Arete-27B 46 and 165, Qwen3.8-27B 46 and 169.
+    ("xv0y5ncu/Arete-27B-GLQ-trellis-3inst-5bpw", _NO_THINK),
+    ("NousResearch/Arete-27B", _NO_THINK),
+    ("xv0y5ncu/Qwen3.8-27B-GLQ-trellis-3inst-4bpw", _NO_THINK),
+    # gemma-4's tool template (vLLM's examples): 171, 174 and 328, default false. glq-code serves
+    # it with `enable_thinking: true` as the server default, and vLLM lets a request's
+    # `chat_template_kwargs` override that default key by key (`renderers/params.py`
+    # `merge_kwargs`).
+    ("xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw", _NO_THINK),
+    # Nemotron 3.5: Lightning 12 and 185, Super-VL 65 and 241, default true.
+    ("xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw", _NO_THINK),
+    ("xv0y5ncu/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GLQ-trellis-3inst-3bpw", _NO_THINK),
+    # SmolLM3: `enable_thinking` defaults to true (its template, as the bench-quality skill
+    # quotes it). It has no reasoning parser, so thinking left on lands IN `content`.
+    ("xv0y5ncu/SmolLM3-3B-trellis-3inst-6bpw", _NO_THINK),
+    # Kolibri: the aleph-alpha-inference plugin turns thinking off per request with
+    # `reasoning_effort: "none"`, a top-level field (`_KOLIBRI`).
+    ("xv0y5ncu/Kolibri-1-GLQ-trellis-3inst-3bpw", {"reasoning_effort": "none"}),
+    ("xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw", {"reasoning_effort": "none"}),
+])
+def test_the_judge_runs_with_reasoning_off_where_the_template_allows(model, body):
+    from glq.tooling import judge_request
+    assert judge_request(model) == (body, 1024)
+
+
+@pytest.mark.parametrize("model", [
+    "xv0y5ncu/GLM-5.3-Flash-GLQ-trellis-3inst-4bpw",   # opens <think> on every prompt, no switch
+    "xv0y5ncu/Qwen3.8-Flash-Next-GLQ-trellis-3inst-3bpw-ple4",   # template not read for this
+    "someorg/BrandNewArch-9B-GLQ-4bpw",
+])
+def test_a_judge_that_may_reason_gets_room_to_finish(model):
+    """A verdict cut off mid-reasoning is unreadable, and an unreadable verdict is a paid one."""
+    from glq.tooling import judge_request
+    assert judge_request(model) == ({}, 8192)
+
+
+def test_a_family_that_does_not_reason_needs_no_switch():
+    from glq.tooling import judge_request
+    assert judge_request("xv0y5ncu/LFM2-8B-A1B-GLQ-trellis-3inst-4bpw") == ({}, 1024)
+
+
+def test_the_judge_body_is_a_copy_of_the_table():
+    from glq.tooling import judge_request
+    m = "NousResearch/Arete-27B"
+    judge_request(m)[0]["chat_template_kwargs"]["enable_thinking"] = True
+    assert judge_request(m)[0] == _NO_THINK
 
 
 #: Arete-27B as glq-code sizes it: the Hub tree's bytes (2026-11-15; none of the three declares

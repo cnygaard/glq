@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -311,6 +313,72 @@ def _install_picode(run: Runner) -> None:
               f"-o {tpl}")
 
 
+#: Switchyard 0.4.0's minimum Rust: `rust-version` in its workspace Cargo.toml.
+SWITCHYARD_MIN_RUST = (1, 96, 1)
+
+#: rustup's documented installer, with the transport pinned like every fetch here. `-y` answers
+#: its prompts, `--no-modify-path` leaves the user's shell start-up files alone (glq-code looks
+#: in ~/.cargo/bin itself), and `--profile minimal` skips docs and tools a build does not use.
+#: pipefail, so a failed download is a failed step rather than `sh` running on empty input.
+RUSTUP_BOOTSTRAP = ("set -o pipefail; curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs "
+                    "| sh -s -- -y --profile minimal --no-modify-path")
+
+
+def _rustc_version(rustc) -> tuple[int, ...] | None:
+    """`rustc --version` as a tuple, or None when there is no answer to read."""
+    try:
+        proc = subprocess.run([str(rustc), "--version"], capture_output=True, text=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"\b(\d+)\.(\d+)\.(\d+)", proc.stdout or "")
+    return tuple(int(x) for x in m.groups()) if proc.returncode == 0 and m else None
+
+
+def _install_switchyard(run: Runner, *, rustc_version=_rustc_version,
+                        which=shutil.which) -> None:
+    """Build NVIDIA's switchyard-server with cargo, for `glq-code --switchyard`.
+
+    Switchyard publishes no prebuilt binaries, so this is `cargo install` of the pinned
+    release, `--locked` to its own lock file. Rust comes from, in order: rustup's ~/.cargo, a
+    cargo on PATH, or a fresh rustup install. A Rust older than Switchyard's minimum gets the
+    current stable for this build only (`+stable`), leaving the user's default toolchain as it
+    was; a distro's Rust, which rustup cannot move, gets rustup installed beside it.
+    """
+    from glq import switchyard as sy
+    print(f"\n== Switchyard router {sy.SWITCHYARD_VERSION}, for glq-code --switchyard "
+          f"(built from source with Rust's cargo; several minutes)")
+    home_bin = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "bin"
+    cargo = home_bin / "cargo"
+    if not cargo.exists():
+        found = which("cargo")
+        cargo = Path(found) if found else None
+    version = rustc_version(cargo.parent / "rustc") if cargo else None
+    new_enough = version is not None and version >= SWITCHYARD_MIN_RUST
+    toolchain: list[str] = []
+    if cargo is None or (not new_enough and not (cargo.parent / "rustup").exists()):
+        print("   Rust: none new enough here; installing rustup's stable into "
+              f"{home_bin.parent}")
+        run(["bash", "-c", RUSTUP_BOOTSTRAP])
+        cargo = home_bin / "cargo"
+    elif not new_enough:
+        have = ".".join(map(str, version)) if version else "unreadable"
+        need = ".".join(map(str, SWITCHYARD_MIN_RUST))
+        print(f"   Rust {have} is older than the {need} Switchyard needs; the build uses "
+              f"rustup's current stable, and your default toolchain stays as it is")
+        run([cargo.parent / "rustup", "toolchain", "install", "stable", "--profile", "minimal"])
+        toolchain = ["+stable"]
+    try:
+        rc = run([cargo, *toolchain, "install", "--locked", sy.SERVER_BIN,
+                  "--version", sy.SWITCHYARD_VERSION])
+    except OSError as exc:                  # cargo absent: the rustup step above failed
+        rc = exc
+    if rc:
+        print(f"   note: the switchyard-server build failed ({rc}). It needs a C linker "
+              f"(`cc`, from gcc or clang) and access to crates.io.\n"
+              f"   Retry it with: {sy.CARGO_INSTALL}   (cargo is in {cargo.parent})")
+
+
 def _start_chat(venv) -> None:
     """Hand the terminal over to `glq-chat`, replacing this process.
 
@@ -548,6 +616,17 @@ def next_steps(*, venv, model: str, components, port: int, size_gib: float = 0.0
              f"{_venv_bin(venv, 'glq-code')}   # --model <repo-id> for another "
              f"checkpoint")
 
+    if "switchyard" in components and "picode" in components:
+        # The key is read from the terminal, never typed onto a command line, where it would
+        # land in shell history. glq-code passes it on through the environment only.
+        step("Or let the local model hand tasks it rates beyond itself to an OpenRouter "
+             "model\n   (Switchyard routes each task; OpenRouter bills what it answers):",
+             "read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY",
+             f"{_venv_bin(venv, 'glq-code')} --switchyard --switchyard-model <openrouter-id>")
+    elif "switchyard" in components:
+        step("glq-code --switchyard also needs the pi coding agent:",
+             f"{_venv_bin(venv, 'glq-setup')} --components picode")
+
     if fp8_kv:
         out += ["   KV cache: fp8 (vLLM's own) — about twice the context per GiB, at lower",
                 "   attention precision; sliding-window layers are left alone.",
@@ -579,7 +658,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="glq-setup", description="Set up GLQ serving, a chat UI and picode.")
     p.add_argument("--components",
-                   help="comma-separated: core,vllm,picode,chat,quantize,bench")
+                   help="comma-separated: core,vllm,picode,chat,quantize,bench,switchyard")
     p.add_argument("--model", help="HF repo id to serve (default: chosen interactively)")
     p.add_argument("--chat", choices=("gradio", "openwebui", "none"), default="gradio")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -701,6 +780,8 @@ def main(argv=None) -> int:
     _install_python_extras(run, venv, components, device=device)
     if "picode" in components:
         _install_picode(run)
+    if "switchyard" in components:
+        _install_switchyard(run)
     if args.chat == "openwebui":
         _install_open_webui(run)
 

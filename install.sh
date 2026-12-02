@@ -15,8 +15,8 @@
 #
 # It does not use sudo. If a system package is missing it tells you the apt line and stops,
 # rather than escalating on your behalf. It also fetches nothing itself — pip does all the
-# downloading — so the only curl in the installer is the nvm bootstrap in glq/installer,
-# which pins the transport (see test_every_curl_pins_https_and_tls).
+# downloading — so the only curls in the installer are the nvm and rustup bootstraps in
+# glq/installer, which pin the transport (see test_every_curl_invocation_pins_https_and_tls).
 
 set -euo pipefail
 IFS=$'\n\t'
@@ -79,9 +79,11 @@ usage() {
     cat <<'USAGE'
 GLQ installer
 
-  --components LIST   core,vllm,picode,chat,quantize,bench
+  --components LIST   core,vllm,picode,chat,quantize,bench,switchyard
                       (default: core,vllm,chat; 'bench' adds glq-bench's deps:
-                      datasets for the quality tasks, pandas for decode_sweep)
+                      datasets for the quality tasks, pandas for decode_sweep;
+                      'switchyard' builds the router for glq-code --switchyard
+                      with cargo, installing Rust through rustup if needed)
   --model REPO_ID     checkpoint to serve     (default: chosen interactively)
   --chat WHICH        gradio | openwebui | none
   --glq-version VER   pin glq (default: latest release)

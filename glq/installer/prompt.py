@@ -17,13 +17,16 @@ COMPONENTS = {
     "picode": "pi coding agent (installs node via nvm; run with glq-code)",
     "chat": "Gradio chat UI",
     "quantize": "quantize your own models (pulls datasets/accelerate/sentencepiece)",
+    "switchyard": "Switchyard router for glq-code --switchyard (built with Rust's cargo)",
 }
 
 #: picode is off by default: it is the only component that installs a second language
 #: runtime, which is a surprising thing for an unattended install to do. quantize is off
 #: by default because most installs serve published checkpoints — the glq-quantize binary
 #: ships regardless (it is a console script of the base package); the component only adds
-#: the deps it imports at runtime.
+#: the deps it imports at runtime. switchyard is off by default for picode's reason and more:
+#: it builds a Rust binary from source, installing Rust through rustup when there is none, and
+#: it exists to send work to a paid service (OpenRouter).
 DEFAULT_COMPONENTS = ("core", "vllm", "chat")
 
 
@@ -89,11 +92,12 @@ def select_components(default=DEFAULT_COMPONENTS, tty=None) -> tuple[str, ...]:
 
     names = list(COMPONENTS)
     chosen = set(default) | {"core"}
+    width = max(len(n) for n in names)
 
     lines = ["\nGLQ installer — components\n"]
     for i, name in enumerate(names, 1):
         mark = "x" if name in chosen else " "
-        lines.append(f"  [{mark}] {i} {name:<7} {COMPONENTS[name]}\n")
+        lines.append(f"  [{mark}] {i} {name:<{width}} {COMPONENTS[name]}\n")
     lines.append("\nEnter to accept, or numbers to toggle (e.g. '3'): ")
 
     answer = _ask(tty, "".join(lines))

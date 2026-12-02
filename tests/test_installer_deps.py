@@ -498,3 +498,109 @@ def test_pi_is_installed_without_running_dependency_scripts():
     M._install_picode(lambda cmd, **kw: seen.append(" ".join(map(str, cmd))))
     npm = [c for c in seen if "pi-coding-agent" in c]
     assert npm and "--ignore-scripts" in npm[0], npm
+
+
+# ---- the switchyard component: Rust's cargo builds switchyard-server --------------------------
+
+from glq import switchyard as SY  # noqa: E402
+
+
+def _switchyard_commands(monkeypatch, home, *, rustc=(1, 97, 0), cargo_home=False,
+                         rustup=True, system_cargo=False, cargo_rc=0):
+    """The commands `_install_switchyard` would run, with HOME, CARGO_HOME and PATH pinned.
+
+    `cargo_home` puts a cargo in ~/.cargo/bin (with rustup beside it when `rustup`);
+    `system_cargo` puts one in a distro-style bin dir found on PATH instead, with no rustup.
+    Both live under `home`: which branch runs must not depend on what the machine running
+    pytest has in /usr/bin. `rustc` is what that cargo's rustc reports (None: unreadable)."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CARGO_HOME", raising=False)
+
+    def _bin(d, exes):
+        d.mkdir(parents=True, exist_ok=True)
+        for exe in exes:
+            (d / exe).write_text("#!/bin/sh\n")
+            (d / exe).chmod(0o755)
+        return d
+
+    if cargo_home:
+        _bin(home / ".cargo" / "bin", ("cargo", "rustc") + (("rustup",) if rustup else ()))
+    found = (str(_bin(home / "usr" / "bin", ("cargo", "rustc")) / "cargo")
+             if system_cargo else None)
+    seen: list[str] = []
+
+    def run(cmd, **kw):
+        seen.append(" ".join(map(str, cmd)))
+        return cargo_rc if " install " in seen[-1] and "switchyard-server" in seen[-1] else 0
+
+    M._install_switchyard(run, rustc_version=lambda _rustc: rustc,
+                          which=lambda exe: found if exe == "cargo" else None)
+    return seen
+
+
+def _bootstraps(seen):
+    return [c for c in seen if "sh.rustup.rs" in c]
+
+
+def _cargo_installs(seen):
+    return [c for c in seen if " install " in c and "switchyard-server" in c]
+
+
+def test_no_rust_bootstraps_rustup_then_builds_the_pinned_release(monkeypatch, tmp_path):
+    seen = _switchyard_commands(monkeypatch, tmp_path)
+    boot = _bootstraps(seen)
+    assert len(boot) == 1, seen
+    # pinned transport, no prompt, and no edits to the user's shell start-up files
+    for flag in ("--proto '=https'", "--tlsv1.2", "-y", "--no-modify-path", "--profile minimal"):
+        assert flag in boot[0], (flag, boot[0])
+    build = _cargo_installs(seen)
+    assert seen.index(boot[0]) < seen.index(build[0])
+    assert build == [f"{tmp_path}/.cargo/bin/cargo install --locked switchyard-server "
+                     f"--version {SY.SWITCHYARD_VERSION}"]
+
+
+def test_an_installed_rustup_rust_is_used_as_it_is(monkeypatch, tmp_path):
+    seen = _switchyard_commands(monkeypatch, tmp_path, cargo_home=True)
+    assert not _bootstraps(seen)
+    assert not [c for c in seen if "toolchain install" in c]
+    assert _cargo_installs(seen) == [f"{tmp_path}/.cargo/bin/cargo install --locked "
+                                     f"switchyard-server --version {SY.SWITCHYARD_VERSION}"]
+
+
+def test_an_old_rustup_rust_gets_the_current_stable_for_this_build(monkeypatch, tmp_path):
+    """Switchyard 0.4.0 needs Rust 1.96.1. The user's default toolchain is left as it is; the
+    build alone uses `+stable`."""
+    seen = _switchyard_commands(monkeypatch, tmp_path, cargo_home=True, rustc=(1, 90, 0))
+    assert f"{tmp_path}/.cargo/bin/rustup toolchain install stable --profile minimal" in seen
+    assert not [c for c in seen if "rustup default" in c]
+    assert _cargo_installs(seen) == [f"{tmp_path}/.cargo/bin/cargo +stable install --locked "
+                                     f"switchyard-server --version {SY.SWITCHYARD_VERSION}"]
+
+
+def test_a_new_enough_system_cargo_is_used(monkeypatch, tmp_path):
+    seen = _switchyard_commands(monkeypatch, tmp_path, system_cargo=True)
+    assert not _bootstraps(seen)
+    assert _cargo_installs(seen) == [f"{tmp_path}/usr/bin/cargo install --locked "
+                                     f"switchyard-server --version {SY.SWITCHYARD_VERSION}"]
+
+
+def test_an_old_system_cargo_without_rustup_gets_rustup_beside_it(monkeypatch, tmp_path):
+    """A distro's cargo cannot be moved to a newer Rust by us; rustup goes into ~/.cargo, and
+    the build uses that."""
+    seen = _switchyard_commands(monkeypatch, tmp_path, system_cargo=True, rustc=(1, 85, 0))
+    assert len(_bootstraps(seen)) == 1
+    assert _cargo_installs(seen)[0].startswith(f"{tmp_path}/.cargo/bin/cargo install")
+
+
+def test_the_build_command_is_the_one_glq_code_prints(monkeypatch, tmp_path):
+    """glq-code's refusal tells the user to run `switchyard.CARGO_INSTALL`; the installer runs
+    the same build."""
+    seen = _switchyard_commands(monkeypatch, tmp_path, cargo_home=True)
+    assert _cargo_installs(seen)[0].endswith(SY.CARGO_INSTALL.removeprefix("cargo "))
+
+
+def test_a_failed_build_is_reported_not_raised(monkeypatch, tmp_path, capsys):
+    """The self-check's switchyard row is what fails the install; this says why first."""
+    _switchyard_commands(monkeypatch, tmp_path, cargo_home=True, cargo_rc=101)
+    out = capsys.readouterr().out
+    assert "linker" in out and SY.CARGO_INSTALL in out, out

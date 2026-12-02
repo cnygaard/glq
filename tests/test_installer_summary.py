@@ -458,3 +458,27 @@ def test_the_args_handed_to_a_subprocess_stay_unquoted():
     for args in (sampling_serve_args(GEMMA), tool_serve_args(GEMMA)):
         for token in args:
             assert not token.startswith(("'", '"')), token
+
+
+# ---- the switchyard component -------------------------------------------------------------
+
+SY = ("core", "vllm", "picode", "switchyard")
+
+
+def test_the_switchyard_step_shows_the_flag_and_how_to_give_the_key():
+    # joined back across the summary's line continuations, which depend on the venv path
+    t = _text(components=SY).replace(" \\\n     ", " ")
+    assert "glq-code --switchyard --switchyard-model" in t.replace(f"{VENV}/bin/", "")
+    assert "OPENROUTER_API_KEY" in t
+    # the key is read, never typed onto a command line that lands in shell history
+    assert "read -rs OPENROUTER_API_KEY" in t
+    assert "OPENROUTER_API_KEY=" not in t
+
+
+def test_no_switchyard_step_without_the_component():
+    assert "--switchyard" not in _text()
+
+
+def test_switchyard_without_picode_says_pi_is_needed_too():
+    t = _text(components=("core", "vllm", "switchyard"))
+    assert "--components picode" in t

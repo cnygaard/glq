@@ -24,6 +24,12 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 INSTALL_SH = os.path.join(ROOT, "install.sh")
 
 
+def _read(path) -> str:
+    """The file's text, with the handle closed: a bare `open(...).read()` leaves that to the
+    garbage collector, and the ResourceWarning fails the suite under `-W error`."""
+    return Path(path).read_text()
+
+
 def _run(args, env=None, timeout=60):
     e = dict(os.environ)
     e.update(env or {})
@@ -46,12 +52,12 @@ def test_syntax_is_valid():
 def test_body_is_wrapped_in_main_invoked_on_the_last_line():
     """The property that makes `curl | bash` safe against a dropped connection: a truncated
     download defines functions and does nothing, instead of running half an install."""
-    lines = [ln.strip() for ln in open(INSTALL_SH).read().splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in _read(INSTALL_SH).splitlines() if ln.strip()]
     assert lines[-1] == 'main "$@"'
 
 
 def test_strict_mode_is_on():
-    src = open(INSTALL_SH).read()
+    src = _read(INSTALL_SH)
     assert "set -euo pipefail" in src
 
 
@@ -60,8 +66,8 @@ def test_every_curl_invocation_pins_https_and_tls():
 
     `curl -fsSL` follows a redirect to http:// silently; `--proto '=https'` makes that fail
     instead. Scans the whole shipped installer, because install.sh itself fetches nothing —
-    pip does the downloading — and the only real fetch is the nvm bootstrap in
-    glq/installer/__main__.py. An earlier version asserted these flags lived in install.sh,
+    pip does the downloading — and the only real fetches are the nvm and rustup bootstraps
+    in glq/installer/__main__.py. An earlier version asserted these flags lived in install.sh,
     where they sat in an unused variable; shellcheck SC2034 caught that the test was pinning
     dead code.
 
@@ -72,7 +78,7 @@ def test_every_curl_invocation_pins_https_and_tls():
     loopback = re.compile(r"127\.0\.0\.1|localhost")
     checked = 0
     for path in (INSTALL_SH, os.path.join(ROOT, "glq", "installer", "__main__.py")):
-        for line in open(path).read().splitlines():
+        for line in _read(path).splitlines():
             if line.strip().startswith("#") or not invoke.search(line):
                 continue
             # Loopback is exempt, and deliberately: the printed "is it up?" check hits the
@@ -87,7 +93,7 @@ def test_every_curl_invocation_pins_https_and_tls():
 
 
 def test_umask_is_restrictive():
-    assert "umask 077" in open(INSTALL_SH).read()
+    assert "umask 077" in _read(INSTALL_SH)
 
 
 def test_help_exits_zero_and_documents_the_flags():
@@ -322,7 +328,7 @@ def test_no_cuda_version_is_hardcoded_in_the_installer():
     A literal would have to be updated in lockstep with every torch release, across every
     distro the installer supports — the maintenance burden this design exists to avoid.
     """
-    src = open(INSTALL_SH).read()
+    src = _read(INSTALL_SH)
     hardcoded = re.findall(r"cuda-toolkit\[[^\]]*\]==[0-9]", src)
     assert not hardcoded, f"hardcoded CUDA version in install.sh: {hardcoded}"
 
@@ -356,7 +362,7 @@ def test_shellcheck_is_clean():
 def test_readme_advertises_the_raw_url():
     """The one-liner users copy must point at a URL that actually serves the file —
     github.com/<org>/<repo>/install.sh is a 404."""
-    readme = open(os.path.join(ROOT, "README.md")).read()
+    readme = _read(os.path.join(ROOT, "README.md"))
     assert "raw.githubusercontent.com/cnygaard/glq/main/install.sh" in readme
 
 
@@ -376,7 +382,7 @@ def test_readme_advertises_the_raw_url():
 def test_the_installer_repairs_the_cuda_wheel_layout_itself(tmp_path):
     """Not delegated to `python -m glq.installer`: that is whatever glq version got installed,
     which on any published release predates this fix."""
-    src = open(INSTALL_SH).read()
+    src = _read(INSTALL_SH)
     body = src.split("install_cuda_toolchain()", 1)[-1].split("\ninstall_glq()", 1)[0]
     assert "lib64" in body, (
         "install.sh never creates the lib64/ that CUDA build systems pass to -L; the pip "
@@ -388,7 +394,7 @@ def test_the_installer_repairs_the_cuda_wheel_layout_itself(tmp_path):
 def test_the_layout_repair_is_reported_not_silent(tmp_path):
     """It mutates site-packages. Doing that without saying so is how an installer earns
     distrust — and if it ever goes wrong, the log is the only evidence."""
-    body = open(INSTALL_SH).read()
+    body = _read(INSTALL_SH)
     repair = body.split("install_cuda_toolchain()", 1)[-1].split("\ninstall_glq()", 1)[0]
     assert re.search(r'say\s|warn\s', repair), "the repair step prints nothing"
 
@@ -398,7 +404,7 @@ def test_the_layout_repair_is_confined_to_the_installer_own_venv(tmp_path):
     `/lib/python*/…` — a system path — if GLQ_VENV is ever blank. Every path in the repair
     must be anchored to the variable, and the function must refuse to run when that variable
     does not point at a venv it created."""
-    src = open(INSTALL_SH).read()
+    src = _read(INSTALL_SH)
     repair = src.split("repair_cuda_wheel_layout() {", 1)[-1].split("\n}", 1)[0]
 
     assert '[ -x "$GLQ_VENV/bin/python" ]' in repair, (
