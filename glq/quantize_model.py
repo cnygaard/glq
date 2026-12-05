@@ -1400,6 +1400,77 @@ def _ple_embed_spec(arch, profile=None, cfg=None):
     return spec
 
 
+#: A source file whose presence says the model reads ``lm_head`` row by row. vLLM picks
+#: ``ClefFlashForJointSchema`` for a Qwen3.5 checkpoint because this file is in the repo, and
+#: that class gathers lm_head rows for its joint schema head instead of multiplying by it.
+JOINT_HEAD_CONFIG = "joint_head_config.json"
+
+
+def _check_table_flags(embed_bpw, lm_head_bpw, streaming):
+    """Refuse an impossible ``--embed-bpw`` / ``--lm-head-bpw`` before any work is done."""
+    for name, v in (("--embed-bpw", embed_bpw), ("--lm-head-bpw", lm_head_bpw)):
+        if v is not None and not 2 <= int(v) <= 8:
+            raise ValueError(f"{name} {v}: expected an integer 2-8 (the trellis rates)")
+    if (embed_bpw is not None or lm_head_bpw is not None) and not streaming:
+        raise ValueError(
+            "--embed-bpw / --lm-head-bpw need --streaming: the tables are read from the "
+            "shards row by row after the layer loop, the way the PLE table is")
+
+
+def lookup_table_specs(weight_map, model_dir, *, embed_key, embed_bpw=None,
+                       lm_head_bpw=None, ple_spec=None, streaming=True):
+    """GLQ lookup tables for the token embedding and ``lm_head``, opt-in by flag. ``-> [spec]``
+
+    Each spec has the shape `_ple_embed_spec` returns, so the PLE save path encodes it:
+    per-row trellis, right-only block-diagonal RHT, per-row scale, decoded by
+    ``GLQEmbeddingMethod`` on a gather. A row lookup is all such a table can serve.
+
+    That is why both flags are refused unless the source has `JOINT_HEAD_CONFIG`.
+    Cloudflare/clef-flash only ever gathers ``lm_head`` rows (vLLM's
+    ``ClefFlashForJointSchema._embed_lexical``), but the same architecture,
+    ``Qwen3_5ForConditionalGeneration``, is a generative model elsewhere (Arete-27B), where
+    lm_head is a per-token matmul and ``GLQEmbeddingMethod.apply`` raises. The embedding
+    alone would be a valid lookup on any untied model, but no other model has been served
+    with it, so it shares the gate until one has.
+
+    Also refused: a tied ``lm_head`` (no ``lm_head.weight`` to code), and a model that also
+    has a PLE table, because config.json carries one table-codebook marker
+    (``ple_codebook``) and every table in the checkpoint is read with it.
+
+    Not part of the resume run key, like ``GLQ_PLE_BPW``: the tables are encoded after the
+    layer loop from the source shards, never enter the resume store, and do not change a
+    single decoder-layer byte.
+    """
+    _check_table_flags(embed_bpw, lm_head_bpw, streaming)
+    if embed_bpw is None and lm_head_bpw is None:
+        return []
+    if not (model_dir and os.path.exists(os.path.join(model_dir, JOINT_HEAD_CONFIG))):
+        raise ValueError(
+            f"--embed-bpw / --lm-head-bpw: {model_dir} has no {JOINT_HEAD_CONFIG}. The "
+            "tables are coded for row lookup only, which is how a joint-schema model "
+            "(Cloudflare/clef-flash) reads lm_head; a generative model multiplies by "
+            "lm_head for every token, and a lookup table cannot serve that.")
+    if ple_spec is not None:
+        raise ValueError(
+            f"--embed-bpw / --lm-head-bpw on a model with a PLE table "
+            f"({ple_spec['prefix']}): config.json has one table-codebook marker "
+            "(ple_codebook), so the tables cannot be coded independently of the PLE.")
+    specs = []
+    if embed_bpw is not None:
+        if not embed_key or embed_key not in weight_map:
+            raise ValueError(f"--embed-bpw: no embedding tensor {embed_key!r} in the shards")
+        specs.append({'prefix': embed_key[:-len(".weight")], 'codebook': 'trellis',
+                      'bpw': int(embed_bpw), 'block_diagonal': True})
+    if lm_head_bpw is not None:
+        if "lm_head.weight" not in weight_map:
+            raise ValueError(
+                "--lm-head-bpw: the shards have no lm_head.weight, so lm_head is tied to the "
+                "embedding (or absent) and there is no separate table to code")
+        specs.append({'prefix': 'lm_head', 'codebook': 'trellis',
+                      'bpw': int(lm_head_bpw), 'block_diagonal': True})
+    return specs
+
+
 def _collect_stacked_experts(layer):
     """[(module_name, module)] for every fused-expert container in the block.
 
@@ -3654,6 +3725,149 @@ def _ple_row_reader(weight_map, shard_paths, spec):
     return total, width, read
 
 
+def _quantize_lookup_table(spec, rows, *, device, codebook, chunk_rows=16384,
+                           label="PLE embedding"):
+    """Encode one row-lookup table (a PLE, or clef-flash's embedding / lm_head). ``-> (arts, avg_sqnr)``
+
+    ``rows`` is ``(n_rows, width, read(r0, r1))`` from `_ple_row_reader`. ``codebook`` is the
+    run's own, used only by a shell-coded table. Moved out of ``quantize()`` unchanged so
+    several tables share it; the PLE output is byte-identical to the inline version.
+    """
+    use_gpu = str(device).startswith("cuda")
+    ple_embed_bpw = spec['bpw']
+    vocab_size_ple, embed_dim_ple, ple_read = rows
+    print(f"\nQuantizing {label} ({vocab_size_ple:,}, {embed_dim_ple}) "
+          f"at {ple_embed_bpw}bpw via {spec['codebook']}, "
+          f"{'block-diagonal' if spec['block_diagonal'] else 'full-Hadamard'} RHT "
+          f"({vocab_size_ple * embed_dim_ple * 2 / 2**30:.1f} GiB bf16) ...")
+    # Rows are independent (apply_left=False) so we chunk by rows to bound
+    # GPU memory: a chunk of 16k rows × 16k embed × fp32 = ~1 GB. Each
+    # chunk's LDLQ calibrates its own Wscale + inv_resid_scale; we save
+    # both as per-row tensors so E8RHTEmbedding applies the right scale
+    # to each row at lookup (using a single chunk[0] scalar would alias
+    # rows from later chunks and ~destroy embedding quality).
+    ple_qidxs_chunks = []
+    ple_qidxs2_chunks = []
+    ple_packed_chunks = []          # trellis path
+    ple_blocks_n = None
+    H_id = torch.eye(embed_dim_ple, dtype=torch.float32, device=device)
+    ple_sv = None  # SV is RHT-seeded identically for every chunk
+    ple_su = None
+    ple_wscale_per_row = torch.empty(vocab_size_ple, dtype=torch.float32)
+    ple_inv_rs_per_row = torch.empty(vocab_size_ple, dtype=torch.float32)
+    ple_sqnr_chunks = []
+    # Which codebook decodes a gathered row, per the profile descriptor.
+    #
+    # 'shell': E8RHTEmbedding decodes per-row via the shell E8 lookup, so quantize with
+    # a shell codebook even under --codebook e8p or trellis — the e8p path stores
+    # 'Qidxs_e8p' (the shell-key assembly below KeyErrors) and the trellis path asserts
+    # on the padded full-Hadamard RHT its no-padding layout forbids. Shell/relaxed runs
+    # reuse the global codebook unchanged (it is already shell-decodable).
+    #
+    # 'trellis': only reachable with block_diagonal=True, which is what removes that
+    # padding and lets the trellis layout apply to a 160-wide row.
+    if spec['codebook'] == 'trellis':
+        assert spec['block_diagonal'], (
+            "trellis PLE requires block-diagonal RHT: the padded full-Hadamard layout "
+            "is exactly what the trellis path asserts against")
+        # Imported here, not at module scope: the main trellis import sits inside the
+        # --codebook trellis branch of quantize(), and a shell/e8p run with a trellis PLE
+        # would otherwise NameError at the end of a multi-hour quantize.
+        from .trellis import TrellisCodebook
+        ple_codebook = TrellisCodebook(
+            variant=os.environ.get('GLQ_TRELLIS_VARIANT', '3inst'),
+            K=ple_embed_bpw, device=device)
+    else:
+        ple_codebook = (E8ShellCodebook(device=device)
+                        if (getattr(codebook, 'is_e8p', False)
+                            or type(codebook).__name__ == "TrellisCodebook")
+                        else codebook)
+    _ple_t0 = time.perf_counter()
+    for r0 in range(0, vocab_size_ple, chunk_rows):
+        r1 = min(r0 + chunk_rows, vocab_size_ple)
+        chunk = ple_read(r0, r1).to(device=device, dtype=torch.float32)
+        if spec['codebook'] == 'trellis':
+            # Row-wise: each row is its own tail-biting sequence, so a gathered row
+            # decodes without touching its neighbours. Scale is genuinely per row here
+            # (the shell path below calibrates per chunk and stores it per row).
+            arts_chunk, hat_chunk = _quantize_ple_chunk_trellis(
+                chunk, bpw=ple_embed_bpw, device=device, codebook=ple_codebook)
+            ple_packed_chunks.append(arts_chunk['trellis_packed'])
+            ple_wscale_per_row[r0:r1] = arts_chunk['Wscale'].float()
+            if ple_sv is None:
+                ple_sv = arts_chunk['SV']
+                ple_blocks_n = arts_chunk['_blocks_n']
+            err = (chunk - hat_chunk.to(chunk.dtype)).pow(2).sum()
+            ple_sqnr_chunks.append(float(
+                10 * torch.log10(chunk.pow(2).sum() / err.clamp_min(1e-30))))
+            # Progress, because this step can run for many minutes and used to print
+            # nothing until it finished. Viterbi is O(T) sequential per call and the
+            # chunk cap shrinks B as the table widens, so cost grows roughly with
+            # width^2: gemma-4's 8960-wide PLE is ~1150x the sequential work of a
+            # 160-wide one. Silence there is indistinguishable from a hang.
+            _done, _total = len(ple_sqnr_chunks), -(-vocab_size_ple // chunk_rows)
+            _el = time.perf_counter() - _ple_t0
+            print(f"    {label} chunk {_done}/{_total}  SQNR {ple_sqnr_chunks[-1]:.2f} dB  "
+                  f"{_el:.0f}s elapsed  ETA {_el / _done * (_total - _done):.0f}s",
+                  flush=True)
+            del chunk, hat_chunk, arts_chunk
+            if use_gpu:
+                torch.cuda.empty_cache()
+            continue
+        _, arts_chunk, met_chunk = quantize_layer_e8_shell_rht(
+            chunk, H_id, ple_codebook,
+            bpw=ple_embed_bpw, tune_iters=0,
+            apply_left=False, block_diagonal=spec['block_diagonal'])
+        ple_qidxs_chunks.append(arts_chunk['Qidxs'].cpu())
+        if 'Qidxs2' in arts_chunk:
+            ple_qidxs2_chunks.append(arts_chunk['Qidxs2'].cpu())
+        ple_wscale_per_row[r0:r1] = arts_chunk['Wscale'].cpu().float()
+        ple_inv_rs_per_row[r0:r1] = (
+            arts_chunk['inv_resid_scale'].cpu().float()
+            if 'inv_resid_scale' in arts_chunk
+            else torch.zeros(()))
+        if ple_sv is None:
+            ple_sv = arts_chunk['SV']
+            ple_su = arts_chunk['SU']
+        ple_sqnr_chunks.append(met_chunk['sqnr'])
+        del chunk
+        if use_gpu:
+            torch.cuda.empty_cache()
+    if spec['codebook'] == 'trellis':
+        ple_arts = {
+            'SV': ple_sv,
+            # fp16: fp32 over 320M rows would add 1.19 GiB for no measured gain.
+            'Wscale': ple_wscale_per_row.to(torch.float16),
+            'trellis_packed': torch.cat(ple_packed_chunks, dim=0),
+            # The decoder rebuilds the codebook from the tlut deterministically — no
+            # kmeans at load. 3INST is lookup-free and carries none, hence the guard.
+            **({'tlut': ple_codebook.cb.tlut.cpu()}
+               if getattr(ple_codebook.cb, 'tlut', None) is not None else {}),
+            # Block sizes the inverse RHT needs. A real tensor, not a runtime handle:
+            # the save loop writes every artifact value straight into the state dict, and
+            # the loader must not have to re-derive the decomposition of a non-pow2 width.
+            'rht_blocks': torch.tensor(ple_blocks_n, dtype=torch.int32),
+        }
+    else:
+        ple_arts = {
+            'SV': ple_sv,
+            'SU': ple_su,
+            'Wscale': ple_wscale_per_row,           # [vocab] not scalar
+            'Qidxs': torch.cat(ple_qidxs_chunks, dim=0),
+        }
+        if ple_qidxs2_chunks:
+            ple_arts['Qidxs2'] = torch.cat(ple_qidxs2_chunks, dim=0)
+            ple_arts['inv_resid_scale'] = ple_inv_rs_per_row  # [vocab]
+    avg_chunk_sqnr = sum(ple_sqnr_chunks) / len(ple_sqnr_chunks)
+    print(f"  {label} avg SQNR={avg_chunk_sqnr:.2f} dB "
+          f"({len(ple_sqnr_chunks)} chunks, per-row Wscale)")
+    del H_id, ple_qidxs_chunks, ple_qidxs2_chunks, ple_packed_chunks, ple_codebook
+    gc.collect()
+    if use_gpu:
+        torch.cuda.empty_cache()
+    return ple_arts, avg_chunk_sqnr
+
+
 def _download_snapshot(model_id):
     """Download model and return snapshot directory path.
 
@@ -3966,6 +4180,8 @@ def quantize(
     mtp_bpw: int = None,
     calib_corpus: str = DEFAULT_CALIB_CORPUS,
     expert_devices: str = None,
+    embed_bpw: int = None,
+    lm_head_bpw: int = None,
 ):
     """
     Quantize a HuggingFace model with GLQ and save to output_dir.
@@ -3995,6 +4211,10 @@ def quantize(
             as ``"cuda:0,cuda:1"``. None (default) keeps them on ``device``. Trellis only;
             the checkpoint is byte-identical either way, so the resume run key ignores it.
             ``GLQ_QUANT_EXPERT_WORKERS`` is then per device. See `_resolve_expert_devices`.
+        embed_bpw, lm_head_bpw: code the token embedding / ``lm_head`` as GLQ row-lookup
+            tables at this bpw (trellis, 2-8). None (default) leaves them bf16. Only for a
+            model that reads lm_head row by row (its source has ``joint_head_config.json``,
+            as Cloudflare/clef-flash does), and streaming only. See `lookup_table_specs`.
     """
     from transformers import AutoTokenizer, AutoConfig, AutoModelForCausalLM
 
@@ -4061,6 +4281,9 @@ def quantize(
         )
     if streaming:
         print(f"  streaming=True (layer-by-layer safetensors loading)")
+    # Before the download and the layer loop: a refusal here costs seconds, not a run.
+    _check_table_flags(embed_bpw, lm_head_bpw, streaming)
+    lookup_specs = []
     expert_devices = _resolve_expert_devices(expert_devices, device, codebook_type)
 
     # ---- Load config and detect profile ----
@@ -4264,6 +4487,14 @@ def quantize(
             embed_key = _streaming_embed_key(weight_map, profile, derived=_mm_embed)
         else:
             embed_key = _streaming_embed_key(weight_map, profile)
+        # The joint-head check needs the downloaded snapshot, so this is the first place
+        # it can run; still long before the layer loop.
+        lookup_specs = lookup_table_specs(
+            weight_map, model_dir, embed_key=embed_key, embed_bpw=embed_bpw,
+            lm_head_bpw=lm_head_bpw, ple_spec=_ple_embed_spec(arch, profile, cfg))
+        for _ls in lookup_specs:
+            print(f"  lookup table: {_ls['prefix']} at {_ls['bpw']} bpw "
+                  f"({_ls['codebook']}, after the layer loop)")
         embed_weight = _load_tensor_from_shards(weight_map, shard_paths, embed_key)
         vocab_size = embed_weight.shape[0]
         hidden_size = embed_weight.shape[1]
@@ -5130,9 +5361,10 @@ def quantize(
         print(f"  PLE embed: reusing {len(all_artifacts[ple_spec['prefix']])} artifacts at "
               f"{ple_spec['bpw']} bpw from the resume checkpoint (skipping re-quantization)")
         ple_spec = None
-    if ple_spec is not None:
-        ple_embed_prefix = ple_spec['prefix']
-        ple_embed_bpw = ple_spec['bpw']
+    # clef-flash's embed_tokens / lm_head, when asked for: the same row-lookup encode as the
+    # PLE, after it. Every table is read from the shards, so none needs the activations.
+    table_specs = ([ple_spec] if ple_spec is not None else []) + list(lookup_specs)
+    if table_specs:
         # Free hidden_states + per_layer_inputs since we only need the embed
         # weight from disk for this final step. KV cache is already on CPU.
         del hidden_states
@@ -5149,143 +5381,18 @@ def quantize(
         gc.collect()
         if use_gpu:
             torch.cuda.empty_cache()
+    for _tspec in table_specs:
         # Lazy row reader, not a whole-tensor load: Qwen4Exp's table is 95.4 GiB across
         # 128 shards and will not fit in the RAM of a box that can otherwise quantize the
         # model. gemma-4's single tensor goes through the same interface.
-        vocab_size_ple, embed_dim_ple, ple_read = _ple_row_reader(
-            weight_map, shard_paths, ple_spec)
-        print(f"\nQuantizing PLE embedding ({vocab_size_ple:,}, {embed_dim_ple}) "
-              f"at {ple_embed_bpw}bpw via {ple_spec['codebook']}, "
-              f"{'block-diagonal' if ple_spec['block_diagonal'] else 'full-Hadamard'} RHT "
-              f"({vocab_size_ple * embed_dim_ple * 2 / 2**30:.1f} GiB bf16) ...")
-        # Rows are independent (apply_left=False) so we chunk by rows to bound
-        # GPU memory: a chunk of 16k rows × 16k embed × fp32 = ~1 GB. Each
-        # chunk's LDLQ calibrates its own Wscale + inv_resid_scale; we save
-        # both as per-row tensors so E8RHTEmbedding applies the right scale
-        # to each row at lookup (using a single chunk[0] scalar would alias
-        # rows from later chunks and ~destroy embedding quality).
-        chunk_rows = 16384
-        ple_qidxs_chunks = []
-        ple_qidxs2_chunks = []
-        ple_packed_chunks = []          # trellis path
-        ple_blocks_n = None
-        H_id = torch.eye(embed_dim_ple, dtype=torch.float32, device=device)
-        ple_sv = None  # SV is RHT-seeded identically for every chunk
-        ple_su = None
-        ple_wscale_per_row = torch.empty(vocab_size_ple, dtype=torch.float32)
-        ple_inv_rs_per_row = torch.empty(vocab_size_ple, dtype=torch.float32)
-        ple_sqnr_chunks = []
-        # Which codebook decodes a gathered row, per the profile descriptor.
-        #
-        # 'shell': E8RHTEmbedding decodes per-row via the shell E8 lookup, so quantize with
-        # a shell codebook even under --codebook e8p or trellis — the e8p path stores
-        # 'Qidxs_e8p' (the shell-key assembly below KeyErrors) and the trellis path asserts
-        # on the padded full-Hadamard RHT its no-padding layout forbids. Shell/relaxed runs
-        # reuse the global codebook unchanged (it is already shell-decodable).
-        #
-        # 'trellis': only reachable with block_diagonal=True, which is what removes that
-        # padding and lets the trellis layout apply to a 160-wide row.
-        if ple_spec['codebook'] == 'trellis':
-            assert ple_spec['block_diagonal'], (
-                "trellis PLE requires block-diagonal RHT: the padded full-Hadamard layout "
-                "is exactly what the trellis path asserts against")
-            # Imported here, not at module scope: the main trellis import above sits inside
-            # the --codebook trellis branch, and a shell/e8p run with a trellis PLE would
-            # otherwise NameError at the end of a multi-hour quantize.
-            from .trellis import TrellisCodebook
-            ple_codebook = TrellisCodebook(
-                variant=os.environ.get('GLQ_TRELLIS_VARIANT', '3inst'),
-                K=ple_embed_bpw, device=device)
-        else:
-            ple_codebook = (E8ShellCodebook(device=device)
-                            if (getattr(codebook, 'is_e8p', False)
-                                or type(codebook).__name__ == "TrellisCodebook")
-                            else codebook)
-        _ple_t0 = time.perf_counter()
-        for r0 in range(0, vocab_size_ple, chunk_rows):
-            r1 = min(r0 + chunk_rows, vocab_size_ple)
-            chunk = ple_read(r0, r1).to(device=device, dtype=torch.float32)
-            if ple_spec['codebook'] == 'trellis':
-                # Row-wise: each row is its own tail-biting sequence, so a gathered row
-                # decodes without touching its neighbours. Scale is genuinely per row here
-                # (the shell path below calibrates per chunk and stores it per row).
-                arts_chunk, hat_chunk = _quantize_ple_chunk_trellis(
-                    chunk, bpw=ple_embed_bpw, device=device, codebook=ple_codebook)
-                ple_packed_chunks.append(arts_chunk['trellis_packed'])
-                ple_wscale_per_row[r0:r1] = arts_chunk['Wscale'].float()
-                if ple_sv is None:
-                    ple_sv = arts_chunk['SV']
-                    ple_blocks_n = arts_chunk['_blocks_n']
-                err = (chunk - hat_chunk.to(chunk.dtype)).pow(2).sum()
-                ple_sqnr_chunks.append(float(
-                    10 * torch.log10(chunk.pow(2).sum() / err.clamp_min(1e-30))))
-                # Progress, because this step can run for many minutes and used to print
-                # nothing until it finished. Viterbi is O(T) sequential per call and the
-                # chunk cap shrinks B as the table widens, so cost grows roughly with
-                # width^2: gemma-4's 8960-wide PLE is ~1150x the sequential work of a
-                # 160-wide one. Silence there is indistinguishable from a hang.
-                _done, _total = len(ple_sqnr_chunks), -(-vocab_size_ple // chunk_rows)
-                _el = time.perf_counter() - _ple_t0
-                print(f"    PLE chunk {_done}/{_total}  SQNR {ple_sqnr_chunks[-1]:.2f} dB  "
-                      f"{_el:.0f}s elapsed  ETA {_el / _done * (_total - _done):.0f}s",
-                      flush=True)
-                del chunk, hat_chunk, arts_chunk
-                if use_gpu:
-                    torch.cuda.empty_cache()
-                continue
-            _, arts_chunk, met_chunk = quantize_layer_e8_shell_rht(
-                chunk, H_id, ple_codebook,
-                bpw=ple_embed_bpw, tune_iters=0,
-                apply_left=False, block_diagonal=ple_spec['block_diagonal'])
-            ple_qidxs_chunks.append(arts_chunk['Qidxs'].cpu())
-            if 'Qidxs2' in arts_chunk:
-                ple_qidxs2_chunks.append(arts_chunk['Qidxs2'].cpu())
-            ple_wscale_per_row[r0:r1] = arts_chunk['Wscale'].cpu().float()
-            ple_inv_rs_per_row[r0:r1] = (
-                arts_chunk['inv_resid_scale'].cpu().float()
-                if 'inv_resid_scale' in arts_chunk
-                else torch.zeros(()))
-            if ple_sv is None:
-                ple_sv = arts_chunk['SV']
-                ple_su = arts_chunk['SU']
-            ple_sqnr_chunks.append(met_chunk['sqnr'])
-            del chunk
-            if use_gpu:
-                torch.cuda.empty_cache()
-        if ple_spec['codebook'] == 'trellis':
-            ple_arts = {
-                'SV': ple_sv,
-                # fp16: fp32 over 320M rows would add 1.19 GiB for no measured gain.
-                'Wscale': ple_wscale_per_row.to(torch.float16),
-                'trellis_packed': torch.cat(ple_packed_chunks, dim=0),
-                # The decoder rebuilds the codebook from the tlut deterministically — no
-                # kmeans at load. 3INST is lookup-free and carries none, hence the guard.
-                **({'tlut': ple_codebook.cb.tlut.cpu()}
-                   if getattr(ple_codebook.cb, 'tlut', None) is not None else {}),
-                # Block sizes the inverse RHT needs. A real tensor, not a runtime handle:
-                # the save loop writes every artifact value straight into the state dict, and
-                # the loader must not have to re-derive the decomposition of a non-pow2 width.
-                'rht_blocks': torch.tensor(ple_blocks_n, dtype=torch.int32),
-            }
-        else:
-            ple_arts = {
-                'SV': ple_sv,
-                'SU': ple_su,
-                'Wscale': ple_wscale_per_row,           # [vocab] not scalar
-                'Qidxs': torch.cat(ple_qidxs_chunks, dim=0),
-            }
-            if ple_qidxs2_chunks:
-                ple_arts['Qidxs2'] = torch.cat(ple_qidxs2_chunks, dim=0)
-                ple_arts['inv_resid_scale'] = ple_inv_rs_per_row  # [vocab]
-        avg_chunk_sqnr = sum(ple_sqnr_chunks) / len(ple_sqnr_chunks)
-        print(f"  PLE embed avg SQNR={avg_chunk_sqnr:.2f} dB "
-              f"({len(ple_qidxs_chunks)} chunks, per-row Wscale)")
-        all_artifacts[ple_embed_prefix] = ple_arts
-        all_sqnr.append(avg_chunk_sqnr)
-        del H_id, ple_qidxs_chunks, ple_qidxs2_chunks, ple_packed_chunks, ple_codebook
-        gc.collect()
-        if use_gpu:
-            torch.cuda.empty_cache()
+        _tarts, _tsqnr = _quantize_lookup_table(
+            _tspec, _ple_row_reader(weight_map, shard_paths, _tspec), device=device,
+            codebook=codebook,
+            label=("PLE embedding" if _tspec is ple_spec
+                   else f"lookup table {_tspec['prefix']}"))
+        all_artifacts[_tspec['prefix']] = _tarts
+        all_sqnr.append(_tsqnr)
+        del _tarts
 
     total_time = time.perf_counter() - t_start
     avg_sqnr = sum(all_sqnr) / len(all_sqnr) if all_sqnr else 0
@@ -5520,6 +5627,9 @@ def quantize(
     # map, and a quantized layer absent from it loads as bf16 and KeyErrors on its indices.
     _ple_sp = _ple_embed_spec(arch, profile, cfg)
     PLE_PREFIX = _ple_sp['prefix'] if _ple_sp else None
+    # Each lookup table on its own rung: vLLM sizes a table's trellis_packed from its
+    # layer_bpw entry, and clef-flash's two tables need not share one.
+    _table_bpw = {_ls['prefix']: int(_ls['bpw']) for _ls in lookup_specs}
     layer_bpw_out: dict[str, int] = {}
     for p in all_artifacts.keys():
         if p in mtp_layer_bpw:
@@ -5528,6 +5638,8 @@ def quantize(
             layer_bpw_out[p] = int(bpw_map[p])
         elif PLE_PREFIX is not None and p == PLE_PREFIX:
             layer_bpw_out[p] = int(_ple_sp['bpw'])
+        elif p in _table_bpw:
+            layer_bpw_out[p] = _table_bpw[p]
         else:
             layer_bpw_out[p] = int(bpw)
     # Record the RHT layout so the runtime sizes the weight buffers correctly.
@@ -5560,6 +5672,14 @@ def quantize(
         # shell, so existing gemma-4 checkpoints keep an unchanged config.json.
         config_dict["quantization_config"]["ple_codebook"] = _ple_sp['codebook']
         config_dict["quantization_config"]["ple_bpw"] = int(_ple_sp['bpw'])
+    if lookup_specs:
+        # The same marker tells vLLM how the lookup tables are coded (lookup_table_specs
+        # refuses a model that also has a PLE, so the two never disagree). No ple_bpw: the
+        # plugin then takes each table's rate from its own layer_bpw entry.
+        _tcbs = {_ls['codebook'] for _ls in lookup_specs}
+        assert len(_tcbs) == 1, f"lookup tables on several codebooks: {_tcbs}"
+        if _tcbs != {'shell'}:
+            config_dict["quantization_config"]["ple_codebook"] = _tcbs.pop()
     if trust_remote_code:
         config_dict["quantization_config"]["trust_remote_code"] = True
     # Bytes the serving side can keep in host RAM, so the installer sizes a card from the
@@ -5749,6 +5869,17 @@ def build_parser():
                              "unquantized the head is 4.69 GiB of bf16 experts that must be "
                              "materialised on the GPU before any --cpu-offload-gb can move "
                              "it. Raising this trades footprint for draft acceptance rate")
+    parser.add_argument("--embed-bpw", type=int, default=None,
+                        help="code the token embedding as a GLQ row-lookup table at this "
+                             "bpw (trellis, 2-8); omit to keep it bf16. Only for a model "
+                             "whose source has joint_head_config.json (Cloudflare/"
+                             "clef-flash), and needs --streaming")
+    parser.add_argument("--lm-head-bpw", type=int, default=None,
+                        help="code lm_head as a GLQ row-lookup table at this bpw (trellis, "
+                             "2-8); omit to keep it bf16. Only for a model that reads "
+                             "lm_head row by row instead of multiplying by it: its source "
+                             "has joint_head_config.json (Cloudflare/clef-flash). Needs "
+                             "--streaming")
     parser.add_argument("--bpw-map", type=str, default=None,
                         help="JSON file with per-layer bpw assignment "
                              "(overrides --bpw)")
@@ -5861,6 +5992,8 @@ def main():
         mtp_bpw=args.mtp_bpw,
         calib_corpus=args.calib_corpus,
         expert_devices=args.expert_devices,
+        embed_bpw=args.embed_bpw,
+        lm_head_bpw=args.lm_head_bpw,
     )
 
 

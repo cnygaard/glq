@@ -145,3 +145,126 @@ class TestQwen35StreamingQuantize:
                      if k.endswith(".trellis_packed")}
         assert listed == art_roots
         assert not any(b.endswith(("in_proj_b", "in_proj_a")) for b in listed)
+
+    def test_no_lookup_tables_by_default(self, quantize_output):
+        """Without --embed-bpw / --lm-head-bpw the tables stay bf16 and the config carries
+        no table marker: existing checkpoints are what this path has always written."""
+        _, out, _ = quantize_output
+        keys = self._keys(out)
+        assert "model.language_model.embed_tokens.weight" in keys
+        assert not any(k.startswith(("model.language_model.embed_tokens.", "lm_head."))
+                       and not k.endswith(".weight") for k in keys)
+        q = json.load(open(os.path.join(out, "config.json")))["quantization_config"]
+        assert "ple_codebook" not in q and "ple_bpw" not in q
+
+
+# ---- clef-flash: embed_tokens and lm_head as lookup tables ----
+
+EMBED = "model.language_model.embed_tokens"
+
+
+@pytest.fixture(scope="class")
+def tables_output(tmp_path_factory, _monkeypatch_class):
+    """The tiny model untied (clef-flash's lm_head is its own table) and carrying a
+    joint_head_config.json, quantized with both tables on DIFFERENT rungs so a single
+    shared rate anywhere in the path would show."""
+    import torch
+    from safetensors import safe_open
+    from transformers import AutoTokenizer, Qwen3_5Config
+    from transformers.models.qwen3_5 import Qwen3_5ForConditionalGeneration
+
+    from glq.quantize_model import get_decoder_layers, quantize
+
+    torch.manual_seed(0)
+    text = dict(TEXT, tie_word_embeddings=False)
+    cfg = Qwen3_5Config(text_config=text, vision_config=dict(VISION),
+                        tie_word_embeddings=False)
+    cfg.architectures = [QWEN]
+    model = Qwen3_5ForConditionalGeneration(cfg).to(torch.bfloat16)
+
+    src = str(tmp_path_factory.mktemp("qwen35_tables_src"))
+    model.save_pretrained(src, max_shard_size="200KB")
+    AutoTokenizer.from_pretrained("HuggingFaceTB/SmolLM2-135M").save_pretrained(src)
+    with open(os.path.join(src, "joint_head_config.json"), "w") as f:
+        json.dump({"note": "presence marks a joint-schema model"}, f)
+
+    _orig = get_decoder_layers
+    _monkeypatch_class.setattr("glq.quantize_model.get_decoder_layers",
+                               lambda tm, profile=None: [_orig(tm, profile)[0],
+                                                         _orig(tm, profile)[3]])
+
+    src_tables = {}
+    import glob
+    for fn in glob.glob(os.path.join(src, "*.safetensors")):
+        with safe_open(fn, framework="pt") as sf:
+            for k in sf.keys():
+                if k in (f"{EMBED}.weight", "lm_head.weight"):
+                    src_tables[k[:-len(".weight")]] = sf.get_tensor(k).float()
+    assert set(src_tables) == {EMBED, "lm_head"}, "the tiny source must be untied"
+
+    out = str(tmp_path_factory.mktemp("qwen35_tables_glq"))
+    os.environ.setdefault("GLQ_TRELLIS_VARIANT", "3inst")
+    quantize(model_name=src, output_dir=out, bpw=2, nsamples=1, seqlen=64, device="cpu",
+             workers=1, streaming=True, codebook_type="trellis",
+             embed_bpw=4, lm_head_bpw=2)
+    return out, src_tables
+
+
+class TestQwen35LookupTables:
+    RATES = {EMBED: 4, "lm_head": 2}
+
+    def _tensors(self, out):
+        import glob
+        from safetensors import safe_open
+        t = {}
+        for fn in glob.glob(os.path.join(out, "*.safetensors")):
+            with safe_open(fn, framework="pt") as sf:
+                for k in sf.keys():
+                    t[k] = sf.get_tensor(k)
+        return t
+
+    def test_both_tables_are_replaced_by_glq_tensors(self, tables_output):
+        out, _ = tables_output
+        keys = set(self._tensors(out))
+        for p in self.RATES:
+            assert f"{p}.weight" not in keys, f"{p}: the bf16 original was written too"
+            for leaf in ("trellis_packed", "Wscale", "SV", "rht_blocks"):
+                assert f"{p}.{leaf}" in keys, f"{p}.{leaf} missing"
+
+    def test_each_table_is_on_its_own_rung(self, tables_output):
+        out, _ = tables_output
+        t = self._tensors(out)
+        q = json.load(open(os.path.join(out, "config.json")))["quantization_config"]
+        for p, k in self.RATES.items():
+            assert q["layer_bpw"][p] == k
+            # ceil(width * K / 16) int16 per row: what vLLM's create_weights allocates
+            assert t[f"{p}.trellis_packed"].shape == (TEXT["vocab_size"],
+                                                      TEXT["hidden_size"] * k // 16)
+        # The codebook marker, and no shared ple_bpw: each table's rate is its own entry.
+        assert q["ple_codebook"] == "trellis" and "ple_bpw" not in q
+
+    def test_layer_bpw_still_covers_exactly_the_artifact_set(self, tables_output):
+        out, _ = tables_output
+        q = json.load(open(os.path.join(out, "config.json")))["quantization_config"]
+        roots = {k[:-len(".trellis_packed")] for k in self._tensors(out)
+                 if k.endswith(".trellis_packed")}
+        assert set(q["layer_bpw"]) == roots
+
+    def test_the_tables_decode_to_the_source_rows(self, tables_output):
+        """The mechanism: what vLLM gathers back is the source table, not noise and not the
+        other table."""
+        import torch
+        from glq.quantized_linear import _dequant_embedding_rows_trellis
+        from glq.trellis import TrellisCodebook
+        out, src = tables_output
+        t = self._tensors(out)
+        floor = {4: 15.0, 2: 6.0}
+        for p, k in self.RATES.items():
+            cb = TrellisCodebook(variant="3inst", K=k, device="cpu")
+            ids = torch.arange(src[p].shape[0])
+            got = _dequant_embedding_rows_trellis(
+                ids, t[f"{p}.trellis_packed"], t[f"{p}.SV"], t[f"{p}.Wscale"], cb,
+                t[f"{p}.rht_blocks"].tolist(), src[p].shape[1]).float()
+            sqnr = float(10 * torch.log10(src[p].pow(2).sum()
+                                          / (src[p] - got).pow(2).sum()))
+            assert sqnr > floor[k], f"{p} at {k} bpw decodes at {sqnr:.1f} dB"
