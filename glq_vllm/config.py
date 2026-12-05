@@ -209,10 +209,17 @@ class GLQvLLMConfig(QuantizationConfig):
         - Stacked merge: q/k/v_proj into ``qkv_proj`` and
           gate/up_proj into ``gate_up_proj``. The whitelist lists the
           unmerged sublayers; the prefix here is the merged name.
+        - A Qwen3.5 VL wrapper (clef-flash's ``ClefFlashForJointSchema``) builds
+          its lm_head as ``language_model.lm_head``; the checkpoint key is
+          ``lm_head``. Exactly that name: stripping ``language_model.`` in
+          general would hand a wrapped decoder layer a plain checkpoint's
+          ``model.layers.N`` entry.
         """
         if prefix in self.layer_bpw:
             return self.layer_bpw[prefix]
         forms = {prefix} | self._mtp_forms(prefix)
+        if prefix == "language_model.lm_head":
+            forms.add("lm_head")
         if prefix.startswith("model.") and ".language_model." not in prefix:
             forms.add("model.language_model." + prefix[len("model."):])
         if prefix.startswith("language_model.model."):
@@ -362,11 +369,9 @@ class GLQvLLMConfig(QuantizationConfig):
                 shard_groups=shard_groups)
 
         # VocabParallelEmbedding (and subclasses, e.g. ParallelLMHead).
-        # Quantized embeddings — currently only Gemma-4's PLE — appear in
-        # the checkpoint with the same Qidxs/SV/Wscale buffers as a
-        # quantized linear, so they're enumerated in layer_bpw at quant
-        # time. Embeddings absent from the map (main embed_tokens, lm_head)
-        # fall through to UnquantizedEmbeddingMethod.
+        # Quantized embedding tables (a PLE, or clef-flash's embed_tokens and
+        # lm_head) are enumerated in layer_bpw at quant time. Tables absent
+        # from the map fall through to UnquantizedEmbeddingMethod.
         if isinstance(layer, VocabParallelEmbedding):
             return (self.embedding_quant_method(prefix)
                     or UnquantizedEmbeddingMethod())
