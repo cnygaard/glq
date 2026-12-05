@@ -4253,14 +4253,14 @@ def quantize(
         if "Mistral3" in arch:
             from transformers import Mistral3ForConditionalGeneration
             model = Mistral3ForConditionalGeneration.from_pretrained(
-                model_name, torch_dtype=dtype, device_map="cpu",
+                model_name, dtype=dtype, device_map="cpu",
                 low_cpu_mem_usage=True,
                 trust_remote_code=trust_remote_code,
             )
             text_model = model.model.language_model
         else:
             model = AutoModelForCausalLM.from_pretrained(
-                model_name, torch_dtype=dtype, device_map="cpu",
+                model_name, dtype=dtype, device_map="cpu",
                 low_cpu_mem_usage=True,
                 trust_remote_code=trust_remote_code,
             )

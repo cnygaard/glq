@@ -146,6 +146,24 @@ def test_sliding_and_linear_layers_keep_their_masks(request, mapping):
         assert request.getfixturevalue("new_mapping") == []    # never asked for a non-indexed layer
 
 
+def test_glq_never_passes_the_deprecated_torch_dtype_keyword():
+    """transformers 5 renamed `from_pretrained(torch_dtype=...)` to `dtype=` and logs
+    "`torch_dtype` is deprecated! Use `dtype` instead!" on every load that uses the old name
+    (seen in every SmolLM2 quantize log, on 5.19 and 5.26). Scans the source, so a call that
+    only runs on a GPU box or a real checkpoint is covered too."""
+    import ast
+    import pathlib
+    root = pathlib.Path(qm.__file__).resolve().parents[1]
+    found = []
+    for pkg in ("glq", "glq_vllm"):
+        for path in sorted((root / pkg).rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+                if isinstance(node, ast.Call) and any(k.arg == "torch_dtype"
+                                                      for k in node.keywords):
+                    found.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not found, f"calls passing torch_dtype=: {found}"
+
+
 def test_an_indexed_layer_gets_the_compression_mask_whatever_the_profile(new_mapping):
     """Keyed on the layer type, not on a profile flag: a layer of type `indexed_attention` gets
     the compression mask even on a profile that passes no mask, because that is what the

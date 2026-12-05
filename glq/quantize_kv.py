@@ -62,7 +62,7 @@ def main():
     t0 = time.time()
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(
-        args.model, torch_dtype=torch.bfloat16, device_map=args.device)
+        args.model, dtype=torch.bfloat16, device_map=args.device)
     print(f"  load: {time.time()-t0:.1f}s", flush=True)
 
     allocation = profile_and_allocate(
