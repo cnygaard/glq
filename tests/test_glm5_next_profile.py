@@ -361,13 +361,16 @@ def test_calibration_reproduces_the_models_own_layer_forward(layer_idx, kind):
 
 
 def test_without_the_mask_the_indexer_raises():
-    """The control for `bool_attention_mask`: the default kwargs carry no mask, and the
-    indexer dereferences it unconditionally."""
+    """The control for the indexed layer's mask: the indexer dereferences it unconditionally,
+    so a calibration call that lost it fails loudly instead of calibrating on something else.
+    The mask is removed by hand: on transformers <= 5.25 the default kwargs carry none, but on
+    5.26 every `indexed_attention` layer gets the compression mask whatever the profile."""
     cfg, model = _tiny_text_model()
     ids = torch.randint(1, cfg.vocab_size, (1, 16))
     captured = _capture_layer(model, 1, ids)
-    kwargs = qm._build_forward_kwargs({"forward_kwargs": "default"}, captured["in"], None,
-                                      layer_idx=1, cfg=cfg)
+    kwargs = qm._build_forward_kwargs(qm._MODEL_PROFILES[ARCH], captured["in"], None,
+                                      layer_idx=1, cfg=cfg, calib_ids=ids)
+    assert kwargs.pop("attention_mask", None) is not None
     with pytest.raises(AttributeError):
         with torch.no_grad():
             model.layers[1](captured["in"], **kwargs)

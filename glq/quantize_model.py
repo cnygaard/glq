@@ -802,9 +802,11 @@ _MODEL_PROFILES = {
         # an fp32 `expert_bias`. Paths read off a meta-built `Lfm2MoeForCausalLM`.
         'layers_attr': 'model.layers',
         'embed_attr': 'model.embed_tokens',
-        # Not `rotary_emb`: the heuristic would find nothing, and the attention layers unpack
-        # `cos, sin = position_embeddings` from what it passes.
-        'rotary_attr': 'model.pos_emb',
+        # transformers <= 5.25 names the rotary `model.pos_emb`, where the heuristic finds
+        # nothing, and the attention layers unpack `cos, sin = position_embeddings` from what
+        # it passes. 5.26 renamed it `model.rotary_emb` (same class, same call). The first
+        # path that resolves wins, so on <= 5.25 it is still `pos_emb`.
+        'rotary_attr': ('model.rotary_emb', 'model.pos_emb'),
         'sd_prefix': 'model.layers',
         'trust_remote_code': False,
         # The layer takes the default kwargs whichever operator it holds. No `causal_mask`:
@@ -1869,8 +1871,23 @@ def get_embed(text_model, profile=None):
 
 
 def get_rotary_emb(text_model, profile=None):
+    """The model's rotary module, per the profile's ``rotary_attr``, else the standard layout.
+
+    ``rotary_attr`` is a dotted path, or a tuple of them when transformers versions disagree
+    on the name (LFM2-MoE's `pos_emb` became `rotary_emb` in 5.26): the first that resolves
+    wins, and when none does the AttributeError names every path tried.
+    """
     if profile and profile.get('rotary_attr'):
-        return _resolve_attr(text_model, profile['rotary_attr'])
+        paths = profile['rotary_attr']
+        if isinstance(paths, str):
+            return _resolve_attr(text_model, paths)
+        for path in paths:
+            try:
+                return _resolve_attr(text_model, path)
+            except AttributeError:
+                continue
+        raise AttributeError(
+            f"{type(text_model).__name__} has none of the rotary paths {', '.join(paths)}")
     if profile and profile.get('rotary_attr') is None and profile.get('layers_attr'):
         # Profile explicitly says no rotary (e.g. NemotronH)
         return None
@@ -1974,6 +1991,53 @@ def _is_sliding_layer(cfg, layer_idx):
     return (layer_idx < len(types)
             and types[layer_idx] == "sliding_attention"
             and getattr(inner, "sliding_window", None))
+
+
+def _layer_type(cfg, layer_idx):
+    """The config's ``layer_types`` entry for ``layer_idx``, or None when it has none."""
+    if layer_idx is None or cfg is None:
+        return None
+    inner = getattr(cfg, "text_config", cfg)
+    types = getattr(inner, "layer_types", None) or ()
+    return types[layer_idx] if layer_idx < len(types) else None
+
+
+def _compression_mask_builder():
+    """transformers' ``create_compression_mask`` when this release builds the masks of
+    ``indexed_attention`` layers with it, else None.
+
+    transformers 5.26 switched Kolibri 1.1, GLM-5 and Qwen4Exp's indexed layers from a bool
+    mask to cumulative token counts, and its ``LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING`` says
+    so (``"indexed_attention": create_compression_mask``). 5.25 maps that layer type to
+    ``create_causal_mask`` and has no compression mask. Reading the mapping, rather than a
+    version number, keeps glq on whichever format the installed transformers' models use.
+    """
+    try:
+        from transformers import masking_utils
+    except ImportError:
+        return None
+    build = getattr(masking_utils, "create_compression_mask", None)
+    mapping = getattr(masking_utils, "LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING", None) or {}
+    return build if build is not None and mapping.get("indexed_attention") is build else None
+
+
+def _compression_mask_for(h, cfg):
+    """The mask an ``indexed_attention`` layer gets from its model's own forward on
+    transformers >= 5.26, or None on a transformers that does not build one.
+
+    Calibration batches are unpadded and run without a cache, so the model passes
+    ``attention_mask=None`` and no cache, and gets back ``[B, S+1]`` long counts
+    ``0, 1, ..., S`` per row. The indexer subtracts from these, which is why a bool mask
+    raises ("Subtraction, the `-` operator, with a bool tensor is not supported").
+    """
+    build = _compression_mask_builder()
+    if build is None:
+        return None
+    inner = getattr(cfg, "text_config", cfg) if cfg is not None else None
+    params = inspect.signature(build).parameters
+    cache_kw = ({"cache": None} if "cache" in params
+                else {"past_key_values": None} if "past_key_values" in params else {})
+    return build(config=inner, inputs_embeds=h, attention_mask=None, **cache_kw)
 
 
 def _causal_mask_for(h, cfg, position_ids, layer_idx=None):
@@ -2175,19 +2239,31 @@ def _build_forward_kwargs(profile, h, rotary_emb, layer_idx=None, cfg=None,
         position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
     kwargs = dict(position_ids=position_ids, cache_position=cache_position,
                   use_cache=False)
-    # Sparse-attention layers need a real 4-D causal mask. Built with the model's own
-    # create_causal_mask rather than a hand-rolled tril so the semantics match exactly --
-    # and CAUSAL, not all-visible: an all-visible mask does not raise, it silently lets the
-    # indexer select future tokens, so every downstream Hessian would be fitted to
-    # activations the model never produces at inference.
-    if profile and profile.get('causal_mask'):
-        kwargs['attention_mask'] = _causal_mask_for(h, cfg, position_ids, layer_idx)
-    # A 2-D [B, S] boolean padding mask, as GLM-5.3-Flash's text model builds it: its
-    # sparse-attention indexer reads the mask unconditionally and applies causality itself.
-    # Calibration batches are unpadded, so every position is visible.
-    if profile and profile.get('bool_attention_mask'):
-        kwargs['attention_mask'] = torch.ones(h.shape[0], h.shape[1], dtype=torch.bool,
-                                              device=h.device)
+    # On transformers >= 5.26 an `indexed_attention` layer (Kolibri 1.1, GLM-5, Qwen4Exp)
+    # gets cumulative token counts from `create_compression_mask`, whatever the profile says,
+    # because that is what the model's own forward hands it there. On <= 5.25 there is no such
+    # mask and the profile's mask below applies, as before.
+    cmask = (_compression_mask_for(h, cfg)
+             if _layer_type(cfg, layer_idx) == "indexed_attention" else None)
+    if cmask is not None:
+        kwargs['attention_mask'] = cmask
+    else:
+        # Sparse-attention layers need a real 4-D causal mask on transformers <= 5.25 (and
+        # sliding layers need theirs on every version). Built with the model's own
+        # create_causal_mask rather than a hand-rolled tril so the semantics match exactly --
+        # and CAUSAL, not all-visible: an all-visible mask does not raise, it silently lets
+        # the indexer select future tokens, so every downstream Hessian would be fitted to
+        # activations the model never produces at inference.
+        if profile and profile.get('causal_mask'):
+            kwargs['attention_mask'] = _causal_mask_for(h, cfg, position_ids, layer_idx)
+        # A 2-D [B, S] boolean padding mask, as GLM-5.3-Flash's text model builds it for
+        # every layer on transformers <= 5.25 (on 5.26 still for its linear-attention layers,
+        # where the model passes None for an unpadded batch and all-visible is the same):
+        # the indexer reads the mask unconditionally and applies causality itself.
+        # Calibration batches are unpadded, so every position is visible.
+        if profile and profile.get('bool_attention_mask'):
+            kwargs['attention_mask'] = torch.ones(h.shape[0], h.shape[1], dtype=torch.bool,
+                                                  device=h.device)
     # Token-lookup layers need the ids, not just the hidden states: Qwen4Exp's PLE layer
     # does `self.ple_embedding(ple_input_ids, ...)` -> `.long()`, an AttributeError on None.
     # The decoder layer's parameter is `ple_input_ids`; passing `input_ids` is silently
