@@ -1,0 +1,15 @@
+{
+  "quant_method": "glq",
+  "codebook": "trellis",
+  "block_diagonal": true,
+  "codesz": 16,
+  "bpw": 4,
+  "tune_iters": 0,
+  "nsamples": 128,
+  "seqlen": 2048,
+  "calib_corpus": "wikitext",
+  "avg_sqnr_db": 23.36,
+  "n_quantized_layers": 1,
+  "total_time_s": 319.1,
+  "source_model": "Cloudflare/clef-flash"
+}
