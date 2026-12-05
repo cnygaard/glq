@@ -1,0 +1,44 @@
+  switchyard: pi -> glq-code's review proxy -> http://127.0.0.1:4000/v1, routes "local" and "capable", from your routes file /opt/dlami/nvme/sw_rater_e2e_32_self/arete_hello_0.5_review.routes.toml.
+  glq-code did not check which models it names or what they cost.
+    local    xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+             answers first, then rates its own final answer through /v1/systemone
+             (--switchyard-rater self)
+  An answer stays local when the local model rates P(solved) >= 0.5. Below that,
+  the same request goes to the capable route, which keeps the turn until your next message.
+  So does a turn that repeats one tool call 3 times, or is rated stuck 2 times in a row
+  (asked from step 8, every 4 steps). A rating that fails keeps the local answer.
+  router log: /home/ubuntu/.glq/switchyard.log   routing log: /home/ubuntu/.glq/switchyard/routing.jsonl
+  review log: /home/ubuntu/.glq/switchyard/review.jsonl
+  pi window: 65536 tokens
+  starting vLLM for xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+    reserving 80% of VRAM for the weights and KV cache, with a 65536 token context (sized from KV headroom at 1 concurrent request; --max-model-len overrides)
+    the first run downloads the weights (~17.0 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm.log
+  [   6s] (APIServer pid=21498) INFO 12-05 22:08:33 [startup.py:96] non-default args: {'model_tag': 'xv...
+  [  12s] W1205 22:08:38.746000 21977 torch/_library/opaque_object.py:211] typ='value' is deprecated, u...
+  [  18s] (EngineCore pid=21977) INFO 12-05 22:08:45 [base_loader.py:82] Initializing model took 2.0003...
+  [  24s] (EngineCore pid=21977) INFO 12-05 22:08:50 [monitor.py:40] [backbone] Starting torch.compile
+  [  30s] (EngineCore pid=21977) INFO 12-05 22:08:50 [monitor.py:40] [backbone] Starting torch.compile
+  [  36s] (EngineCore pid=21977) INFO 12-05 22:08:50 [monitor.py:40] [backbone] Starting torch.compile
+  [  42s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...
+  [  48s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...
+  [  54s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...
+  [  60s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...
+  [  66s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...
+  [  72s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 32s)
+  [  78s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 38s)
+  [  84s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 44s)
+  [  90s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 50s)
+  [  96s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 56s)
+  [ 102s] (EngineCore pid=21977) INFO 12-05 22:09:05 [backends.py:1187] [backbone] Dynamo bytecode tran...  (no new output for 62s)
+  [ 108s] (EngineCore pid=21977) INFO 12-05 22:10:10 [backends.py:417] [backbone] Compiling a graph for...
+  [ 114s] (EngineCore pid=21977) INFO 12-05 22:10:17 [monitor.py:62] [backbone] torch.compile took 86.5...
+  [ 120s] (EngineCore pid=21977) INFO 12-05 22:10:17 [monitor.py:62] [backbone] torch.compile took 86.5...
+  [ 126s] (EngineCore pid=21977) INFO 12-05 22:10:29 [monitor.py:91] [backbone] Initial profiling/warmu...
+  [ 132s] 2026-12-05 22:10:39,385 - INFO - autotuner.py:1071 - flashinfer.jit: [Autotuner]: Autotuning ...
+  [ 138s] INFO:     Waiting for application startup.
+  ready in 140s — http://127.0.0.1:8000/v1
+  review: the probe question rated P(yes) 1.00, label mass 1.00, 616 ms
+switchyard review: 1 answer rated: 1 kept, 0 sent to capable
+switchyard: local answered 2 calls (xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw)
+  stopping vLLM — the GPU is free again

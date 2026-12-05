@@ -1,0 +1,29 @@
+# Written by glq-code --switchyard on every start. Pass --switchyard-config to
+# use a file of your own instead.
+schema_version = 1
+
+[llm_clients.glq]
+format = "openai_chat"
+base_url = "http://127.0.0.1:8000/v1"
+
+[llm_clients.openrouter]
+format = "openai_chat"
+base_url = "http://127.0.0.1:8000/v1"
+
+[targets.local]
+id = "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw"
+llm_client = "glq"
+
+[targets.capable]
+id = "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw"
+llm_client = "openrouter"
+
+[routes.local]
+id = "local"
+type = "passthrough"
+target = "local"
+
+[routes.capable]
+id = "capable"
+type = "passthrough"
+target = "capable"

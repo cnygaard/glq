@@ -1,0 +1,42 @@
+  switchyard: pi -> glq-code's review proxy -> http://127.0.0.1:4000/v1, routes "local" and "capable", from your routes file /opt/dlami/nvme/sw_rater_e2e_96_fallback/arete_hello_0.5_review.routes.toml.
+  glq-code did not check which models it names or what they cost.
+    local    xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+             answers first; its final answers are rated by
+    rater    xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw, through /v1/systemone
+             a second vLLM server on http://127.0.0.1:40757/v1, started first; 6.80 GiB
+             of the card is reserved for it. Log: /home/ubuntu/.glq/vllm-rater.log
+  An answer stays local when the rater rates P(solved) >= 0.5. Below that,
+  the same request goes to the capable route, which keeps the turn until your next message.
+  So does a turn that repeats one tool call 3 times, or is rated stuck 2 times in a row
+  (asked from step 8, every 4 steps). A rating that fails keeps the local answer.
+  router log: /home/ubuntu/.glq/switchyard.log   routing log: /home/ubuntu/.glq/switchyard/routing.jsonl
+  review log: /home/ubuntu/.glq/switchyard/review.jsonl
+  pi window: 262144 tokens
+  starting vLLM for xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw
+    reserving 7% of VRAM for the weights and KV cache, with a 8192 token context
+    the first run downloads the weights (~5.3 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm-rater.log
+  [   6s] (APIServer pid=136211) ERROR 12-05 21:10:15 [repo_utils.py:126] Invalid username or password....
+  [  12s] (APIServer pid=136211) ERROR 12-05 21:10:20 [repo_utils.py:126] Invalid username or password....
+  stopping vLLM — the GPU is free again
+  note: the rater's server did not start (vLLM exited with status 1 before it was ready. Its log: /home/ubuntu/.glq/vllm-rater.log).
+  xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw rates its own answers instead, with the 262144-token window planned beside the rater; --switchyard-rater self plans the card for one server.
+  starting vLLM for xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+    reserving 45% of VRAM for the weights and KV cache, with a 262144 token context (sized from KV headroom at 1 concurrent request; --max-model-len overrides)
+    the first run downloads the weights (~17.0 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm.log
+  [   6s] (APIServer pid=136415) INFO 12-05 21:10:31 [startup.py:96] non-default args: {'model_tag': 'x...
+  [  12s] W1205 21:10:36.178000 136634 torch/_library/opaque_object.py:211] typ='value' is deprecated, ...
+  [  18s] Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+  [  24s] (EngineCore pid=136634) INFO 12-05 21:10:48 [monitor.py:62] [backbone] torch.compile took 1.4...
+  [  30s] (EngineCore pid=136634) INFO 12-05 21:10:48 [monitor.py:62] [backbone] torch.compile took 1.4...
+  [  36s] (EngineCore pid=136634) INFO 12-05 21:10:48 [monitor.py:62] [backbone] torch.compile took 1.4...
+  [  42s] (EngineCore pid=136634) INFO 12-05 21:10:48 [monitor.py:62] [backbone] torch.compile took 1.4...
+  [  48s] (EngineCore pid=136634) INFO 12-05 21:10:48 [monitor.py:62] [backbone] torch.compile took 1.4...
+  [  54s] Capturing CUDA graphs (PIECEWISE):   0%|          | 0/2 [00:00<?, ?it/s]
+  [  60s] (APIServer pid=136415) INFO 12-05 21:11:25 [parser_manager.py:36] "auto" tool choice has been...
+  ready in 62s — http://127.0.0.1:8000/v1
+  review: the probe question rated P(yes) 1.00, label mass 1.00, 383 ms
+switchyard review: 1 answer rated: 1 kept, 0 sent to capable
+switchyard: local answered 2 calls (xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw)
+  stopping vLLM — the GPU is free again

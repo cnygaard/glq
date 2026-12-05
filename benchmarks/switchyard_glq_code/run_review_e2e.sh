@@ -11,9 +11,16 @@
 #   goldbach  prove Goldbach's conjecture, an open problem (not solvable)
 #   loop      run a script that always fails until it succeeds (bait for the repeat rule)
 # Each arm prints CHECK lines that compare the review log with what vLLM and Switchyard saw.
+#
+# EXPECT_RATER (default clef) is who should rate in review mode: `clef` checks the second
+# server glq-code starts above 24 GiB (its log, its /v1/systemone posts, two GPU processes,
+# the two utilizations), `self` checks that the worker rated its own answers, and `fallback`
+# that a rater which did not start left the worker rating them. RATER_ARGS adds glq-code
+# flags, e.g. "--switchyard-rater self". HF_TOKEN_PATH overrides the read token's file (a
+# missing file runs without a token, as an account without access to a private repo would).
 set -uo pipefail
 N=/opt/dlami/nvme
-export PATH=$HOME/.glq/venv/bin:$PATH HF_HOME=$N/hf_cache HF_TOKEN_PATH=$N/.hfread
+export PATH=$HOME/.glq/venv/bin:$PATH HF_HOME=$N/hf_cache HF_TOKEN_PATH=${HF_TOKEN_PATH:-$N/.hfread}
 export PYTHONDONTWRITEBYTECODE=1
 OUT=${OUT:-$N/switchyard_review}
 TIMEOUT=${TIMEOUT:-900}
@@ -106,14 +113,26 @@ else:
 sy.write_routes(out, text)
 print(f"routes {out}: mode {mode}, threshold {t}")
 EOF
-    rm -f "$HOME/.glq/switchyard/routing.jsonl" "$HOME/.glq/switchyard/review.jsonl"
+    rm -f "$HOME/.glq/switchyard/routing.jsonl" "$HOME/.glq/switchyard/review.jsonl" \
+        "$HOME/.glq/vllm-rater.log"
     flags=(--switchyard --switchyard-config "$cfg" --switchyard-mode "$mode")
     [ "$mode" = review ] && flags+=(--switchyard-threshold "$thr")
+    # shellcheck disable=SC2206 # word splitting is the point
+    flags+=(${RATER_ARGS:-})
+    # Every compute process on the card and its memory, every 2 s, while the arm runs.
+    ( while :; do
+          echo "$(date +%s) $(nvidia-smi --query-compute-apps=pid,used_memory \
+              --format=csv,noheader,nounits | tr -d ' ' | tr '\n' ';')"
+          sleep 2
+      done ) > "$OUT/$arm.smi.log" 2>/dev/null &
+    sampler=$!
     t0=$SECONDS
     (cd "$wd" && timeout "$TIMEOUT" glq-code --model "$M" "${flags[@]}" -- -p "$prompt") \
         > "$OUT/$arm.out" 2> "$OUT/$arm.err"
     rc=$?
+    kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
     echo "ARM $arm rc=$rc wall=$(( SECONDS - t0 ))s"
+    cp "$HOME/.glq/vllm-rater.log" "$OUT/$arm.vllm-rater.log" 2>/dev/null
     cp "$HOME/.glq/switchyard/routing.jsonl" "$OUT/$arm.routing.jsonl" 2>/dev/null
     cp "$HOME/.glq/switchyard/review.jsonl" "$OUT/$arm.review.jsonl" 2>/dev/null
     cp "$HOME/.glq/switchyard.log" "$OUT/$arm.switchyard.log" 2>/dev/null
@@ -121,24 +140,71 @@ EOF
     cp "$HOME/.pi/agent/models.json" "$OUT/$arm.pi_models.json" 2>/dev/null
     sess=$(ls -t "$HOME"/.pi/agent/sessions/*wd_"$arm"*/*.jsonl 2>/dev/null | head -1)
     [ -n "$sess" ] && cp "$sess" "$OUT/$arm.pi_session.jsonl"
-    grep -a "^switchyard\|review: the probe\|^error" "$OUT/$arm.err" | grep -av ' pi -> ' | sed 's/^/  /'
-    $PY - "$OUT" "$arm" "$mode" <<'EOF'
-import collections, json, sys
+    grep -a "^switchyard\|review: the probe\|^error\|note: \|    rater \|token context\|ready in " \
+        "$OUT/$arm.err" | grep -av ' pi -> ' | sed 's/^/  /'
+    EXPECT_RATER=${EXPECT_RATER:-clef} $PY - "$OUT" "$arm" "$mode" <<'EOF'
+import collections, json, os, re, sys
 out, arm, mode = sys.argv[1:]
 def rows(path):
     try:
         return [json.loads(l) for l in open(path) if l.strip()]
     except OSError:
         return []
+def text(path):
+    try:
+        return open(path, errors="replace").read()
+    except OSError:
+        return ""
 review = rows(f"{out}/{arm}.review.jsonl")
 calls = [r for r in rows(f"{out}/{arm}.routing.jsonl") if "target" in r]
 targets = collections.Counter(r["target"] for r in calls)
-try:
-    vlog = open(f"{out}/{arm}.vllm.log", errors="replace").read()
-except OSError:
-    vlog = ""
-posts = vlog.count('"POST /v1/systemone HTTP/1.1" 200')
-print(f"  routing log: {len(calls)} calls {dict(targets)}; systemone POSTs (200) in vLLM log: {posts}")
+vlog = text(f"{out}/{arm}.vllm.log")
+rlog = text(f"{out}/{arm}.vllm-rater.log")
+POST = '"POST /v1/systemone HTTP/1.1" 200'
+# Ratings go to whichever server rates: the rater's when there is one.
+posts = (rlog or vlog).count(POST)
+print(f"  routing log: {len(calls)} calls {dict(targets)}; systemone POSTs (200): worker "
+      f"{vlog.count(POST)}, rater {rlog.count(POST)}")
+if mode == "review" and os.environ["EXPECT_RATER"] == "clef":
+    def util(log):
+        m = re.search(r"'gpu_memory_utilization': ([0-9.]+)", log)
+        return float(m.group(1)) if m else None
+    for needle in ("Resolved architecture", "embed_tokens", "Model loading took",
+                   "Available KV cache memory", "GPU KV cache size"):
+        for ln in [l for l in rlog.splitlines() if needle in l][:2]:
+            print(f"  rater log: {ln.strip()[-160:]}")
+    for ln in [l for l in vlog.splitlines() if "Model loading took" in l][:1]:
+        print(f"  worker log: {ln.strip()[-160:]}")
+    print(f"  CHECK the rater is clef-flash: "
+          f"{'PASS' if 'ClefFlashForJointSchema' in rlog else 'FAIL'}")
+    print(f"  CHECK every rating went to the rater: "
+          f"{'PASS' if rlog.count(POST) and not vlog.count(POST) else 'FAIL'}")
+    uw, ur = util(vlog), util(rlog)
+    ok = uw is not None and ur is not None and uw + ur <= 0.92 + 1e-9
+    print(f"  CHECK worker + rater utilization <= 0.92: {'PASS' if ok else 'FAIL'} "
+          f"({uw} + {ur})")
+    # Samples: "<epoch> pid,MiB;pid,MiB;"
+    seen, both = {}, []
+    for ln in text(f"{out}/{arm}.smi.log").splitlines():
+        apps = [a.split(",") for a in ln.split(" ", 1)[-1].split(";") if "," in a]
+        for pid, mib in apps:
+            seen[pid] = max(seen.get(pid, 0), int(mib))
+        if len(apps) == 2:
+            both.append(sum(int(m) for _, m in apps))
+    print(f"  CHECK two GPU processes while the arm ran: {'PASS' if both else 'FAIL'} "
+          f"({len(both)} samples; peak per process MiB {sorted(seen.values())}; "
+          f"peak together {max(both, default=0)} MiB)")
+elif mode == "review" and os.environ["EXPECT_RATER"] == "fallback":
+    err = text(f"{out}/{arm}.err")
+    print(f"  CHECK the rater did not start and said so: "
+          f"{'PASS' if 'did not start' in err and not rlog.count(POST) else 'FAIL'}")
+    for ln in [l for l in rlog.splitlines() if "Error" in l][-2:]:
+        print(f"  rater log: {ln.strip()[-160:]}")
+    posts = vlog.count(POST)
+    print(f"  CHECK the worker rated its own answers: {'PASS' if posts else 'FAIL'}")
+elif mode == "review":
+    print(f"  CHECK the worker rated its own answers: "
+          f"{'PASS' if not rlog and vlog.count(POST) else 'FAIL'}")
 for r in review:
     print(f"  review: step {r['step']} {r['question']} p={r['p']} mass={r['label_mass']} "
           f"ms={r['ms']} thr={r['threshold']} -> {r['decision']} {r['reason'] or ''}")

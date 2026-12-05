@@ -1,0 +1,46 @@
+  switchyard: pi -> glq-code's review proxy -> http://127.0.0.1:4000/v1, routes "local" and "capable", from your routes file /opt/dlami/nvme/sw_rater_e2e_32/arete_bugfix_0.5_review.routes.toml.
+  glq-code did not check which models it names or what they cost.
+    local    xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+             answers first; its final answers are rated by
+    rater    xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw, through /v1/systemone
+             a second vLLM server on http://127.0.0.1:54119/v1, started first; 6.80 GiB
+             of the card is reserved for it. Log: /home/ubuntu/.glq/vllm-rater.log
+  An answer stays local when the rater rates P(solved) >= 0.5. Below that,
+  the same request goes to the capable route, which keeps the turn until your next message.
+  So does a turn that repeats one tool call 3 times, or is rated stuck 2 times in a row
+  (asked from step 8, every 4 steps). A rating that fails keeps the local answer.
+  router log: /home/ubuntu/.glq/switchyard.log   routing log: /home/ubuntu/.glq/switchyard/routing.jsonl
+  review log: /home/ubuntu/.glq/switchyard/review.jsonl
+  pi window: 16384 tokens
+  starting vLLM for xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw
+    reserving 21% of VRAM for the weights and KV cache, with a 8192 token context
+    the first run downloads the weights (~5.3 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm-rater.log
+  [   6s] (APIServer pid=16548) INFO 12-05 21:58:39 [startup.py:96] non-default args: {'model_tag': 'xv...
+  [  12s] W1205 21:58:44.822000 16693 torch/_library/opaque_object.py:211] typ='value' is deprecated, u...
+  [  18s] Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+  [  24s] (EngineCore pid=16693) INFO 12-05 21:58:56 [utils.py:381] Using LBNHC KV cache layout.
+  [  30s] (EngineCore pid=16693) INFO 12-05 21:58:56 [utils.py:381] Using LBNHC KV cache layout.
+  [  36s] (EngineCore pid=16693) INFO 12-05 21:58:56 [utils.py:381] Using LBNHC KV cache layout.
+  [  42s] (EngineCore pid=16693) INFO 12-05 21:58:56 [utils.py:381] Using LBNHC KV cache layout.
+  ready in 48s — http://127.0.0.1:54119/v1
+  starting vLLM for xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+    reserving 70% of VRAM for the weights and KV cache, with a 16384 token context
+    the first run downloads the weights (~17.0 GiB) and loads the model — expect a few minutes
+    vLLM log: /home/ubuntu/.glq/vllm.log
+  [   6s] (APIServer pid=17047) INFO 12-05 21:59:27 [startup.py:96] non-default args: {'model_tag': 'xv...
+  [  12s] W1205 21:59:33.116000 17190 torch/_library/opaque_object.py:211] typ='value' is deprecated, u...
+  [  18s] Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+  [  24s] (EngineCore pid=17190) INFO 12-05 21:59:44 [utils.py:381] Using LBNHC KV cache layout.
+  [  30s] (EngineCore pid=17190) INFO 12-05 21:59:48 [monitor.py:62] [backbone] torch.compile took 1.34...
+  [  36s] (EngineCore pid=17190) INFO 12-05 21:59:48 [monitor.py:62] [backbone] torch.compile took 1.34...
+  [  42s] (EngineCore pid=17190) INFO 12-05 22:00:02 [monitor.py:91] [backbone] Initial profiling/warmu...
+  [  48s] (EngineCore pid=17190) INFO 12-05 22:00:02 [monitor.py:91] [backbone] Initial profiling/warmu...
+  [  54s] Capturing CUDA graphs (PIECEWISE):   0%|          | 0/2 [00:00<?, ?it/s]
+  [  60s] Capturing CUDA graphs (FULL): 100%|██████████| 1/1 [00:00<00:00, 14.70it/s]
+  ready in 64s — http://127.0.0.1:8000/v1
+  review: the probe question rated P(yes) 0.99, label mass 1.00, 2181 ms
+switchyard review: 1 answer rated: 1 kept, 0 sent to capable
+switchyard: local answered 7 calls (xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw)
+  stopping vLLM — the GPU is free again
+  stopping vLLM — the GPU is free again
