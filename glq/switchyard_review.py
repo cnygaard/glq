@@ -10,8 +10,8 @@ back only what the review may still replace:
 * the model's **thinking** streams live;
 * a **tool step** streams live from its first tool-call delta on (any text before it is held
   until then);
-* a **final answer**'s text is held, then rated by the same served model through vLLM's
-  `/v1/systemone` (structured decisions: the first-token probability of a yes/no label, at
+* a **final answer**'s text is held, then rated through vLLM's `/v1/systemone` by the rater
+  (see below) (structured decisions: the first-token probability of a yes/no label, at
   temperature 0). If P(solved) is at or above the threshold, pi gets the held text. Otherwise
   it is dropped and the same request goes through Switchyard's `capable` route (OpenRouter),
   whose reply streams to pi after the local model's thinking;
@@ -20,10 +20,14 @@ back only what the review may still replace:
 * when pi goes away mid-turn (the user interrupted it), the proxy closes the local call, so vLLM
   stops generating, and nothing is sent to the capable model.
 
-Once a turn goes to the capable model it stays there until the user's next message. One served
-model is both the worker and the rater, so a 24-32 GB card needs no second model for the
-review: on Arete-27B 4 bpw, systemone answered in about 0.4-0.5 s per question with glq-code's
-own serve flags (box run of 2026-12-02, `benchmarks/switchyard_glq_code/JUDGE_SCORES.md`).
+Once a turn goes to the capable model it stays there until the user's next message.
+
+The rater is a `Rater` on one of two servers (`glq.switchyard_rater`). On a card of 24 GiB or
+less it is the served model itself: on Arete-27B 4 bpw, systemone answered in about 0.4-0.5 s
+per question with glq-code's own serve flags (box run of 2026-12-02,
+`benchmarks/switchyard_glq_code/JUDGE_SCORES.md`). Above that, where the worker still fits
+beside it, a clef-flash GLQ build on a second vLLM server rates instead; on the 9 labelled
+answers it was right 8 times, the served Arete 7.
 
 A rating that cannot be had (HTTP error, timeout, a first token that is not a label) keeps the
 local answer: a broken rater must never bill OpenRouter. The log (`review.jsonl`) holds numbers

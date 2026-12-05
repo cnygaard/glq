@@ -203,9 +203,33 @@ text differs too.
 puts NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) router (0.4.0,
 Apache-2.0) between pi and two models: the GLQ model glq-code serves, and an
 [OpenRouter](https://openrouter.ai/models) model you name. The local model always tries
-first. Then it rates its own final answer, and calls for help when the answer is probably wrong
-or when it is stuck. The served model is both the worker and the rater, so the review needs no
-second model in VRAM.
+first. Then its final answer is rated, and the turn calls for help when the answer is probably
+wrong or when it is stuck.
+
+Who rates (`--switchyard-rater`, default `auto`):
+
+- **24 GiB cards and smaller:** the served model rates its own answers, so no second model
+  takes VRAM.
+- **Larger cards:** a GLQ build of Cloudflare's
+  [clef-flash](https://huggingface.co/Cloudflare/clef-flash) decision model rates them, on a
+  second vLLM server that starts before the worker.
+  - glq-code plans the worker around the rater's reserved VRAM: the 4 bpw build reserves
+    6.80 GiB, the 2 bpw build 4.67 GiB. That is the measured per-process peak plus 256 MiB
+    (RTX PRO 6000, vLLM 0.33.0, 8,192-token window, eager).
+  - It uses the larger build the worker still fits beside.
+  - On a 32 GB card that costs the worker context: Arete-27B 4 bpw served 16,384 tokens beside
+    the 4 bpw rater, against 65,536 alone (RTX PRO 4500, vLLM 0.33.0,
+    `benchmarks/switchyard_glq_code/RATER.md`).
+  - Where the worker fits beside neither build, the served model rates itself, as it does on
+    smaller cards.
+  - If the rater's server does not start (no access to the repo, no network), the served
+    model rates itself, and the worker keeps the window it was planned beside the rater.
+- `--switchyard-rater self` keeps the served model as the rater on any card, with the card
+  planned for one server.
+- `--switchyard-rater clef` refuses to start without the second server.
+
+On 9 labelled agent answers, clef-flash GLQ 4 bpw was right 8 times and Arete-27B 4 bpw rating
+itself 7 times (`benchmarks/switchyard_glq_code/`).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,picode,switchyard
@@ -217,7 +241,7 @@ How a turn is decided (review mode, the default):
 
 - **Tool steps** stream from the local model to pi unchanged, from the first tool-call delta on.
 - **The model's thinking** streams to pi as it is written.
-- **A final answer** has its text held back, then rated by the same served model through vLLM's
+- **A final answer** has its text held back, then rated by the rater through vLLM's
   `/v1/systemone`: the first-token probability of "yes" to "is the final answer correct, and
   does it do what the task asked?", with the tool results as evidence, at temperature 0, with
   reasoning off.
@@ -229,15 +253,15 @@ How a turn is decided (review mode, the default):
 - **A stuck turn** goes to the OpenRouter model before the local model spends another step on
   it. A turn counts as stuck when:
   - it calls one tool with the same arguments 3 times; or
-  - the local model rates itself stuck twice in a row (asked from step 8, every 4 steps).
+  - the rater calls it stuck twice in a row (asked from step 8, every 4 steps).
 - **Once a turn goes to OpenRouter it stays there** until your next message, which starts on the
   local model again.
 - **A rating that fails** (an HTTP error, a timeout, a first token that is not a label) keeps the
   local answer, so a broken rater never bills OpenRouter. A turn whose local reply fails or is
   cut off at the length limit goes to OpenRouter.
-- **Probe:** glq-code asks the served model one obvious question through `/v1/systemone` once
-  vLLM is up. A model that cannot answer it is refused, with `--switchyard-mode judge` as the
-  way out.
+- **Probe:** glq-code asks the rater one obvious question through `/v1/systemone` once vLLM is
+  up. A rater that cannot answer it is refused. `--switchyard-rater self` is the way out when
+  the rater is clef-flash, and `--switchyard-mode judge` otherwise.
 
 `--switchyard-mode judge` keeps the earlier behaviour: Switchyard asks the local model, before
 anyone answers, how likely it is to finish each new task (`p_solve`), and a task rated below the

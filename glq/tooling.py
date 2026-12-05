@@ -641,6 +641,16 @@ _LFM2 = ModelProfile(
     sampling={"temperature": 0.3, "min_p": 0.15, "repetition_penalty": 1.05},
 )
 
+_CLEF_FLASH = ModelProfile(
+    family="clef-flash", match=("clef-flash",), config_match=("clefflash",),
+    # Cloudflare's decision model, served through `/v1/systemone` only: glq-code's review-mode
+    # rater (`glq.switchyard_rater`), never a worker, so no tool parser. Every measurement and
+    # both GLQ cards ran it in bf16; fp16 has not been run, so it is not offered.
+    fp16_unsafe=True,
+    # Its Qwen3.5 chat template reads `enable_thinking`; systemone reads the first token.
+    thinking_off={"chat_template_kwargs": {"enable_thinking": False}},
+)
+
 _MISTRAL = ModelProfile(
     family="mistral", match=("ministral", "mistral", "devstral"),
     # Activation outliers exceed fp16's 65504 range -> hard NaN. The observed case; see
@@ -653,6 +663,7 @@ _MISTRAL = ModelProfile(
 #: broader key above a narrower one would hide it (`test_serve_profiles` checks each profile
 #: is reachable by its own key).
 PROFILES = (
+    _CLEF_FLASH,
     _GEMMA4,
     _QWEN38_27B,
     _QWEN,
@@ -1055,7 +1066,9 @@ def judge_request(model_id: str) -> tuple[dict, int]:
     because the table is shared by every caller.
 
     Review mode's rater (`glq.switchyard_review.Rater`) sends the same fields with each
-    `/v1/systemone` request, which reads the first generated token and so needs reasoning off.
+    `/v1/systemone` request, which reads the first generated token and so needs reasoning off:
+    the served model's when it rates itself, clef-flash's (`switchyard_rater.THINKING_OFF`)
+    when a separate rater does.
     """
     p = profile_for(model_id, "template")
     if p is not None and p.thinking_off:

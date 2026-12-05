@@ -112,6 +112,10 @@ class FitReport:
     unpinned_bytes: int
     host_short_bytes: int
 
+    #: VRAM a second server on the same card holds (glq-code's review-mode rater), already taken
+    #: off `headroom_bytes`. 0 when this server is alone on the card.
+    reserved_bytes: int = 0
+
     @property
     def gib(self) -> dict:
         """Every byte field in GiB, for formatting."""
@@ -155,7 +159,9 @@ def check_fit(sup, *, ram_bytes=None, swap_bytes=None, available_ram_bytes=None,
     overhead = getattr(sup, "runtime_overhead", None)
     kv_floor = kv_floor_bytes(int(floor or window or 0), conc, getattr(sup, "kv_cost", None),
                               measured=overhead is not None)
-    headroom = kv_headroom_bytes(resident, vram, overhead) if vram else 0
+    # The plan's own reservation, so a worker planned beside a rater is judged beside it too.
+    reserved = int(getattr(sup, "reserved_bytes", 0) or 0)
+    headroom = kv_headroom_bytes(resident, vram, overhead, reserved) if vram else 0
     unpinned = max(0, int(ram_bytes) - pinned) if ram_bytes else 0
 
     blank = dict(
@@ -164,7 +170,7 @@ def check_fit(sup, *, ram_bytes=None, swap_bytes=None, available_ram_bytes=None,
         kv_floor_bytes=kv_floor, headroom_bytes=headroom, vram_short_bytes=0,
         ram_bytes=ram_bytes, swap_bytes=swap_bytes,
         available_ram_bytes=available_ram_bytes, pinned_bytes=pinned,
-        unpinned_bytes=unpinned, host_short_bytes=0)
+        unpinned_bytes=unpinned, host_short_bytes=0, reserved_bytes=reserved)
 
     # ---- the unknowns, which must never refuse
     if getattr(sup, "device", None) == "cpu" or not vram or not weights or not ram_bytes:
@@ -189,7 +195,7 @@ def check_fit(sup, *, ram_bytes=None, swap_bytes=None, available_ram_bytes=None,
 
 def fit_ranked(checkpoints, *, vram_bytes, ram_bytes, swap_bytes=None,
                prefer_family=None, concurrency=1, floor=None, window_extra_gib=0,
-               device=None):
+               device=None, reserved_bytes=0):
     """`recommend.Ranked` for each checkpoint, judged with the serve-time math.
 
     Mirrors `recommend.rank`'s ordering and recommendation policy exactly — largest first,
@@ -228,7 +234,8 @@ def fit_ranked(checkpoints, *, vram_bytes, ram_bytes, swap_bytes=None,
             # No model_max_len: knowing it costs another HTTP call per repo, and the window
             # tiers plus the floor are enough to price a menu entry.
             max_model_len_floor=floor or 8192, window_concurrency=concurrency,
-            max_num_seqs=concurrency, window_offload_extra_gib=window_extra_gib)
+            max_num_seqs=concurrency, window_offload_extra_gib=window_extra_gib,
+            reserved_bytes=reserved_bytes)
         r = check_fit(sup, ram_bytes=ram_bytes, swap_bytes=swap_bytes, floor=floor)
         verdicts[c.repo_id] = (r.fits, r.reason)
 
@@ -276,6 +283,8 @@ def refusal_lines(report: FitReport, *, alternatives=(), command="glq-code",
         plan.append(f"{report.resident_bytes / GIB:.2f} GiB resident")
     if report.arena_gib:
         plan.append(f"{report.arena_gib:g} GiB expert cache")
+    if report.reserved_bytes:
+        plan.append(f"{g['reserved_bytes']:.2f} GiB reserved for a second server on the card")
     # Comma-separated, not bullet-separated: a wrapped bullet list leaves a stray "·"
     # starting a line, which reads as a new item rather than a continuation.
     out += para("plan: " + ", ".join(plan)) + [""]

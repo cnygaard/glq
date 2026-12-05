@@ -45,14 +45,26 @@ class _FakeSup(VllmSupervisor):
         super().__init__(**kw)
         self.events, self.kw = events, kw
 
+    @property
+    def _who(self):
+        """review mode's separate rater (a clef-flash build) is told apart from the worker."""
+        return "rater_" if "clef-flash" in (self.model or "") else ""
+
+    #: What the rater's `start()` raises, when a test wants it to. The real `start()` stops
+    #: its own half-started process before raising, so there is no `__exit__` to record.
+    rater_error = None
+
     def __enter__(self):
-        self.events.append("start")
+        if self._who and self.rater_error is not None:
+            self.events.append("rater_failed")
+            raise self.rater_error
+        self.events.append(self._who + "start")
         # we "spawned" it; the attach tests want proc None
         self.proc = None if self._attached else object()
         return self
 
     def __exit__(self, *_exc):
-        self.events.append("stop")
+        self.events.append(self._who + "stop")
         return False
 
 
@@ -1905,3 +1917,172 @@ def test_a_router_port_outside_the_port_range_is_a_parse_error(monkeypatch, tmp_
                                                 "--switchyard-port", bad])
     assert isinstance(r.raised, SystemExit) and r.raised.code == 2
     assert r.events == []
+
+
+# -- review mode: clef-flash rates on a server of its own above 24 GiB -----------------------
+
+from glq import switchyard_rater as swrt  # noqa: E402
+
+ARETE_BYTES = 18_236_907_824
+CLEF4, CLEF2 = swrt.RATER_BUILDS
+RATER_EVENTS = ["rater_start", "start", "sw_start", "rv_start", "pi", "rv_stop", "sw_stop",
+                "stop", "rater_stop"]
+
+
+def _run_review(monkeypatch, tmp_path, argv=(), *, vram_gib, weights=ARETE_BYTES,
+                rater_error=None, **kw):
+    """Review mode on a sized card, with the window lookups stubbed (they reach the Hub)."""
+    monkeypatch.setattr(_FakeSup, "rater_error", rater_error)
+    monkeypatch.setattr(code, "_model_max_len", lambda repo: 262_144)
+    monkeypatch.setattr(code, "checkpoint_mtp", lambda repo: (0, False, 64))
+    return _run_switchyard(monkeypatch, tmp_path,
+                           ["--switchyard", "--switchyard-model", SY_SLUG, *argv],
+                           vram_gib=vram_gib, ram_gib=64, weights_gib=weights / GIB, **kw)
+
+
+def _built(r, model):
+    return [m for m in r.made if m["model"] == model]
+
+
+@pytest.mark.parametrize("vram_gib", [31.4, 31.86, 47.4, 95.6])
+def test_above_24_gib_clef_rates_on_a_server_of_its_own(monkeypatch, tmp_path, vram_gib):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=vram_gib)
+    assert r.rc == 0, r.raised
+    assert r.events == RATER_EVENTS
+    (rater_kw,) = _built(r, CLEF4.repo)
+    assert rater_kw["port"] not in (8000, sy.DEFAULT_PORT)
+    assert rater_kw["log_path"].name == "vllm-rater.log"
+    assert rater_kw["gpu_memory_utilization"] == swrt.rater_utilization(
+        CLEF4, int(vram_gib * GIB))
+    # The worker that served was planned around the rater.
+    assert _built(r, ARETE)[-1]["reserved_bytes"] == CLEF4.reserved_bytes
+    (rater,) = r.raters
+    assert rater.base_url == f"http://127.0.0.1:{rater_kw['port']}/v1"
+    assert rater.model == CLEF4.repo and rater.thinking_off == swrt.THINKING_OFF
+
+
+def test_on_32_gib_the_worker_s_window_makes_room_for_the_rater(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=31.86)
+    glq_entry = r.pi[0]
+    assert glq_entry["context_window"] == 16384      # 65,536 alone
+
+
+@pytest.mark.parametrize("vram_gib", [22.49, 23.99, 24.0])
+def test_on_24_gib_or_less_the_worker_rates_itself(monkeypatch, tmp_path, capsys, vram_gib):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=vram_gib, argv=["--force"])
+    assert r.rc == 0, r.raised
+    assert r.events == REVIEW_EVENTS
+    assert _built(r, CLEF4.repo) == [] and _built(r, CLEF2.repo) == []
+    assert all(m.get("reserved_bytes", 0) == 0 for m in r.made)
+    (rater,) = r.raters
+    assert rater.base_url == "http://127.0.0.1:8000/v1" and rater.model == ARETE
+    assert "24 GiB or less" in capsys.readouterr().err
+
+
+def test_auto_falls_back_to_self_when_the_worker_fits_beside_no_build(monkeypatch, tmp_path,
+                                                                       capsys):
+    """Arete-27B 5 bpw on 32 GB fits alone and beside neither clef build."""
+    five = "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-5bpw"
+    r = _run_review(monkeypatch, tmp_path, ["--model", five], vram_gib=31.86,
+                    weights=21_277_885_240)
+    assert r.rc == 0, r.raised
+    assert r.events == REVIEW_EVENTS
+    assert r.raters[0].model == five
+    err = capsys.readouterr().err
+    assert "does not fit beside clef-flash" in err and "4 bpw" in err and "2 bpw" in err
+
+
+def test_forced_clef_refuses_when_the_worker_fits_beside_no_build(monkeypatch, tmp_path,
+                                                                  capsys):
+    r = _run_review(monkeypatch, tmp_path,
+                    ["--model", "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-5bpw",
+                     "--switchyard-rater", "clef"], vram_gib=31.86, weights=21_277_885_240)
+    _refused(r, capsys, "--switchyard-rater clef", "SHORT by")
+
+
+def test_forced_clef_refuses_without_a_plan_for_two_servers(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, ["--switchyard-rater", "clef",
+                                            "--gpu-memory-utilization", "0.5"], vram_gib=95.6)
+    _refused(r, capsys, "--switchyard-rater clef", "--gpu-memory-utilization")
+
+
+@pytest.mark.parametrize("how", [["--switchyard-rater", "self"], "config"])
+def test_self_keeps_the_worker_as_the_rater_on_any_card(monkeypatch, tmp_path, how):
+    argv, cfg = (how, None) if how != "config" else ([], {"switchyard_rater": "self"})
+    r = _run_review(monkeypatch, tmp_path, argv, vram_gib=95.6, cfg=cfg)
+    assert r.rc == 0 and r.events == REVIEW_EVENTS and r.raters[0].model == ARETE
+
+
+def test_a_bad_rater_in_the_installed_config_is_refused(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, cfg={"switchyard_rater": "both"})
+    _refused(r, capsys, "switchyard_rater", "both")
+
+
+def test_judge_mode_never_starts_a_rater(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, JUDGE, vram_gib=95.6)
+    assert r.rc == 0 and r.events == ["start", "sw_start", "pi", "sw_stop", "stop"]
+    assert _built(r, CLEF4.repo) == []
+
+
+def test_the_rater_flag_is_review_mode_s_only(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, [*JUDGE, "--switchyard-rater", "clef"],
+                    vram_gib=95.6)
+    _refused(r, capsys, "--switchyard-rater", "review")
+
+
+def test_the_rater_flag_needs_switchyard(monkeypatch, tmp_path, capsys):
+    events, _, _, _ = _run_code(monkeypatch, tmp_path)
+    assert code.main(["--model", SMOL, "--switchyard-rater", "clef"]) == 2
+    assert events == [] and "--switchyard-rater" in capsys.readouterr().err
+
+
+def test_a_rater_that_cannot_rate_stops_both_servers(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, probe=(False, "HTTP 404: Not Found"))
+    assert r.rc == 2
+    assert r.events == ["rater_start", "start", "sw_start", "sw_stop", "stop", "rater_stop"]
+    err = capsys.readouterr().err
+    assert CLEF4.repo in err and "--switchyard-rater self" in err
+
+
+#: What `VllmSupervisor.start` raises when the private clef repo is out of reach.
+NO_ACCESS = RuntimeError("vLLM exited with status 1 before it was ready.\n"
+                         "huggingface_hub.errors.RepositoryNotFoundError: 401 Client Error")
+
+
+def test_auto_rates_with_the_worker_when_the_rater_does_not_start(monkeypatch, tmp_path,
+                                                                   capsys):
+    """A rater that never came up costs the session its rater, not the session. The worker
+    keeps the window it was planned beside the rater, and the note says how to get it back."""
+    r = _run_review(monkeypatch, tmp_path, vram_gib=31.86, rater_error=NO_ACCESS)
+    assert r.rc == 0, r.raised
+    assert r.events == ["rater_failed", *REVIEW_EVENTS]
+    used = r.proxies[0]["policy"].rater
+    assert used.base_url == "http://127.0.0.1:8000/v1" and used.model == ARETE
+    assert r.pi[0]["context_window"] == 16384
+    err = capsys.readouterr().err
+    assert "did not start" in err and "vLLM exited with status 1" in err
+    # The cause, from the log tail the error carries; measured on the box it was this 401.
+    assert "RepositoryNotFoundError: 401" in err
+    assert "vllm-rater.log" in err and "--switchyard-rater self" in err
+
+
+def test_forced_clef_stops_when_the_rater_does_not_start(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, ["--switchyard-rater", "clef"], vram_gib=95.6,
+                    rater_error=NO_ACCESS)
+    assert r.rc == 2, r.raised
+    assert r.events == ["rater_failed"], "the worker started for a session that cannot run"
+    err = capsys.readouterr().err
+    assert "--switchyard-rater clef" in err and "RepositoryNotFoundError" in err
+
+
+def test_a_crashing_pi_still_stops_the_rater_last(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, pi_exit=RuntimeError("pi fell over"))
+    assert isinstance(r.raised, RuntimeError)
+    assert r.events == RATER_EVENTS
+
+
+def test_the_banner_names_the_rater_and_what_it_reserves(monkeypatch, tmp_path, capsys):
+    _run_review(monkeypatch, tmp_path, vram_gib=31.86)
+    err = capsys.readouterr().err
+    assert CLEF4.repo in err and f"{CLEF4.reserved_bytes / GIB:.2f} GiB" in err
+    assert "vllm-rater.log" in err
