@@ -663,6 +663,20 @@ path's full Hadamard would pad every one of them. `GLQ_PLE_CODEBOOK` and
 `GLQ_PLE_BPW` override the codebook and the rate for a single run. On vLLM ≥ 0.30.0
 that table can also be served from pinned host memory — see
 [PLE table in host memory](#ple-table-in-host-memory-qwen4exp-vllm--0300).
+A joint-schema model such as Cloudflare/clef-flash reads `lm_head` only as a row lookup,
+for its decision head, and never multiplies by it. For such a model `--embed-bpw N` and
+`--lm-head-bpw N` (trellis, 2–8, with `--streaming`; not yet released) code `embed_tokens`
+and `lm_head` as lookup tables, the same way the PLE table is coded. glq refuses both flags
+for a source without `joint_head_config.json`, because a generative model multiplies by
+`lm_head` for every token. On 16,384 real clef-flash rows per table, per-row trellis
+measured 23.4 dB SQNR at 4 bpw, against 19.3–19.9 dB for shell at the same size. Each
+248,320 × 4096 table goes from 1.89 GiB in bf16 to 0.47 GiB. vLLM 0.33's Qwen3.5 model
+builds `embed_tokens` without a quantization config, so no quantized embedding format loads
+there on its own. The glq plugin routes a GLQ-coded `embed_tokens` to GLQ and logs a
+`glq[…embed_tokens]:` line when it does. Measured on clef-flash 4 bpw (vLLM 0.33.0, one RTX
+PRO 6000): both tables at 4 bpw load in 5.33 GiB, against 8.16 GiB with both in bf16, and
+EvalSafe O\*NET (first 30 documents, 1,500 questions) scores 0.8507 for both builds (bf16
+0.8526).
 `--streaming` is **required** for the Gemma-4 and Qwen3.5/Qwen3.8 families, not
 just recommended.
 

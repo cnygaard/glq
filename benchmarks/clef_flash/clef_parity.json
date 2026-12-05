@@ -1,0 +1,88 @@
+{
+ "model": "Cloudflare/clef-flash",
+ "layers": 8,
+ "nsamples": 2,
+ "corpus": "wikitext",
+ "seqlen": 2048,
+ "dtype": "float32",
+ "tol": 0.0001,
+ "rows": [
+  {
+   "layer": 0,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 9.873235702514648,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 1,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 11.749911308288574,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 2,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 21.747005462646484,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 3,
+   "role": "full_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 20.76322364807129,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 4,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 21.4014949798584,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 5,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 21.977783203125,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 6,
+   "role": "linear_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 53.306365966796875,
+   "rel_out": 0.0,
+   "pass": true
+  },
+  {
+   "layer": 7,
+   "role": "full_attention",
+   "max_abs_in": 0.0,
+   "max_abs_out": 0.0,
+   "ref_max": 33.86640167236328,
+   "rel_out": 0.0,
+   "pass": true
+  }
+ ],
+ "glq": "0.8.39",
+ "transformers": "5.19.0",
+ "torch": "2.14.0+cu130",
+ "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+ "pass": true
+}

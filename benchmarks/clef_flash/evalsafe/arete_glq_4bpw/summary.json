@@ -1,0 +1,21 @@
+{
+ "overall": 0.8770999605523935,
+ "by_type": {
+  "noul": 0.9362667235019075,
+  "score": 0.9051916733155706,
+  "choice": 0.7898414848397023
+ },
+ "n": {
+  "noul": 810,
+  "score": 480,
+  "choice": 210
+ },
+ "failed": 13,
+ "model": "/opt/dlami/nvme/arete_local/Arete-27B-GLQ-trellis-3inst-4bpw",
+ "revision": "bda14bdd85be4d93140a842332359f526543b314",
+ "docs": 30,
+ "wall_s": 447.4,
+ "workers": 1,
+ "ms_p50": 298.4,
+ "ms_p90": 367.8
+}

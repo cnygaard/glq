@@ -1,0 +1,21 @@
+{
+ "overall": 0.850668831696539,
+ "by_type": {
+  "noul": 0.9187230941535192,
+  "score": 0.8797547111884956,
+  "choice": 0.7535286897476021
+ },
+ "n": {
+  "noul": 810,
+  "score": 480,
+  "choice": 210
+ },
+ "failed": 13,
+ "model": "/opt/dlami/nvme/clef-flash-GLQ-trellis-3inst-4bpw",
+ "revision": "bda14bdd85be4d93140a842332359f526543b314",
+ "docs": 30,
+ "wall_s": 357.3,
+ "workers": 8,
+ "ms_p50": 1474.4,
+ "ms_p90": 2985.8
+}

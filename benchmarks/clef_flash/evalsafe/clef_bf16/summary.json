@@ -1,0 +1,21 @@
+{
+ "overall": 0.8525999860795818,
+ "by_type": {
+  "noul": 0.9207710795546734,
+  "score": 0.8810486822058544,
+  "choice": 0.7559801964782176
+ },
+ "n": {
+  "noul": 810,
+  "score": 480,
+  "choice": 210
+ },
+ "failed": 13,
+ "model": "Cloudflare/clef-flash",
+ "revision": "bda14bdd85be4d93140a842332359f526543b314",
+ "docs": 30,
+ "wall_s": 164.6,
+ "workers": 8,
+ "ms_p50": 673.2,
+ "ms_p90": 1383.8
+}

@@ -233,14 +233,16 @@ class GLQEmbeddingMethod(QuantizeMethodBase):
               bias: torch.Tensor | None = None) -> torch.Tensor:
         """Required by ``QuantizeMethodBase``. Embeddings never invoke
         ``apply()``; vLLM's ``VocabParallelEmbedding.forward_native`` calls
-        ``embedding()`` instead. ``ParallelLMHead.forward`` does call
-        ``apply()`` (LM head as a gemm), but our checkpoints only quantize
-        the input embedding, never the LM head, so we should never hit
-        this path. Raise loudly if we do."""
+        ``embedding()`` instead. The logits processor does call ``apply()``
+        on an lm_head (the LM head as a gemm). GLQ codes an lm_head only for a
+        joint-schema model (clef-flash), which gathers its rows and never
+        computes logits, so reaching this means the checkpoint is being served
+        by a model class that multiplies by lm_head. Raise loudly."""
         raise NotImplementedError(
-            "GLQEmbeddingMethod.apply called — only embedding lookup is "
-            "supported. If you're trying to quantize the LM head, that's "
-            "not currently implemented; use the unquantized path.")
+            "GLQEmbeddingMethod.apply called: this table is coded for row lookup "
+            "only. A GLQ lm_head table is for a joint-schema model such as "
+            "clef-flash, which gathers lm_head rows; a model that computes logits "
+            "needs lm_head unquantized (quantize without --lm-head-bpw).")
 
     #: vLLM >= 0.30.0's ``Qwen4ExpPLEEmbeddingMethod`` carries this; its PLE loader reads it
     #: to decide whether post-load processing must run on the device. GLQ's tables are
