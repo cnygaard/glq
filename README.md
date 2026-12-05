@@ -202,11 +202,10 @@ text differs too.
 **Handing hard tasks to a hosted model, with Switchyard (opt-in).** `glq-code --switchyard`
 puts NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) router (0.4.0,
 Apache-2.0) between pi and two models: the GLQ model glq-code serves, and an
-[OpenRouter](https://openrouter.ai/models) model you name. For each new task you give pi, the
-local model first rates how likely it is to finish the task itself (`p_solve`). At or above the
-threshold (0.5 unless `--switchyard-threshold` says otherwise) the task stays local, tool calls
-and all. Below it, that task goes to the OpenRouter model. A task the local model keeps never
-leaves the machine.
+[OpenRouter](https://openrouter.ai/models) model you name. The local model always tries
+first. Then it rates its own final answer, and calls for help when the answer is probably wrong
+or when it is stuck. The served model is both the worker and the rater, so the review needs no
+second model in VRAM.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,picode,switchyard
@@ -214,16 +213,47 @@ read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY   # read, so it stays o
 glq-code --switchyard --switchyard-model <openrouter-id>
 ```
 
+How a turn is decided (review mode, the default):
+
+- **Tool steps** stream from the local model to pi unchanged, from the first tool-call delta on.
+- **The model's thinking** streams to pi as it is written.
+- **A final answer** has its text held back, then rated by the same served model through vLLM's
+  `/v1/systemone`: the first-token probability of "yes" to "is the final answer correct, and
+  does it do what the task asked?", with the tool results as evidence, at temperature 0, with
+  reasoning off.
+  - At or above the threshold (0.5 unless `--switchyard-threshold` says otherwise), the answer
+    goes to pi.
+  - Below it, the answer is dropped and the same request goes to the OpenRouter model. Its
+    reply streams to pi after the local model's thinking, so pi shows both thoughts and only
+    the OpenRouter model's answer.
+- **A stuck turn** goes to the OpenRouter model before the local model spends another step on
+  it. A turn counts as stuck when:
+  - it calls one tool with the same arguments 3 times; or
+  - the local model rates itself stuck twice in a row (asked from step 8, every 4 steps).
+- **Once a turn goes to OpenRouter it stays there** until your next message, which starts on the
+  local model again.
+- **A rating that fails** (an HTTP error, a timeout, a first token that is not a label) keeps the
+  local answer, so a broken rater never bills OpenRouter. A turn whose local reply fails or is
+  cut off at the length limit goes to OpenRouter.
+- **Probe:** glq-code asks the served model one obvious question through `/v1/systemone` once
+  vLLM is up. A model that cannot answer it is refused, with `--switchyard-mode judge` as the
+  way out.
+
+`--switchyard-mode judge` keeps the earlier behaviour: Switchyard asks the local model, before
+anyone answers, how likely it is to finish each new task (`p_solve`), and a task rated below the
+threshold goes to OpenRouter, tool calls and all.
+
 - **Installing it:** the `switchyard` component builds `switchyard-server` with cargo, since
   Switchyard publishes no binaries. It installs Rust through rustup when none is new enough
   (1.96.1), and the build takes several minutes.
 - **Your key:** the router reads `OPENROUTER_API_KEY` from the environment glq-code starts it
   in. The generated routes file (`~/.glq/switchyard/routes.toml`) names the variable, never the
   key. glq-code writes the key nowhere.
-- **What it costs:** OpenRouter bills each task it answers, at that model's rates.
-  - The router also sends a task to OpenRouter when it cannot read the local model's verdict,
-    or when the judge fails or times out (Switchyard's `fail_open` default).
-  - So the judge runs with reasoning turned off wherever the family's chat template allows it:
+- **What it costs:** OpenRouter bills each request it answers, at that model's rates. In review
+  mode an escalated turn costs a local attempt (free) plus OpenRouter's answer. In judge mode:
+  - the router also sends a task to OpenRouter when it cannot read the local model's verdict,
+    or when the judge fails or times out (Switchyard's `fail_open` default);
+  - so the judge runs with reasoning turned off wherever the family's chat template allows it:
     gemma-4, Qwen3.8 / Arete, Nemotron 3.5, SmolLM3 and Kolibri. GLM-5.3 and other families
     reason before their verdict, with up to 8,192 tokens of room for it.
 - **Checks before vLLM loads:** before spending minutes on the weights, glq-code checks that:
@@ -231,16 +261,33 @@ glq-code --switchyard --switchyard-model <openrouter-id>
   - the key is set;
   - `switchyard-server` 0.4.x is installed and its port (4000, `--switchyard-port`) is free;
   - Switchyard's own `--dry-run` accepts the routes file.
-- **pi's side:** pi gets a provider `switchyard` beside the usual `glq` one. Its window is the
-  smaller of the two models', so pi compacts before either model would refuse a turn.
-- **Seeing what was routed:** when pi exits, glq-code prints how many calls each tier answered
-  and how often the judge was asked. Switchyard logs every routed call to
-  `~/.glq/switchyard/routing.jsonl`.
-- **Your own routes file:** `--switchyard-config PATH` serves a file you wrote. It needs a route
-  with `id = "switchyard"`, and the models and threshold then come from that file alone.
+- **pi's side:** pi gets a provider `switchyard` beside the usual `glq` one. In review mode it
+  points at glq-code's review proxy (127.0.0.1, a free port), which reaches Switchyard's `local`
+  and `capable` routes. pi's window is the smaller of the two models', so pi compacts before
+  either model would refuse a turn.
+  - The proxy sends pi its response headers at once, and an SSE comment after every 15 s
+    without output. pi's HTTP client gives up after 300 s without either, and one local turn on
+    a hard task can take longer than that.
+  - When you interrupt pi mid-turn, the proxy closes the local request, so vLLM stops
+    generating, and nothing goes to OpenRouter.
+- **Seeing what was routed:** when pi exits, glq-code prints:
+  - how many calls each tier answered;
+  - in review mode, how many answers were rated, kept and handed on, and how many turns were
+    handed on as stuck;
+  - in judge mode, how often the judge was asked.
+- **Logs:** Switchyard logs every routed call to `~/.glq/switchyard/routing.jsonl`. The review
+  logs each decision, as numbers only (P, label mass, ms, decision), to
+  `~/.glq/switchyard/review.jsonl`.
+- **Your own routes file:** `--switchyard-config PATH` serves a file you wrote. The models then
+  come from that file alone.
+  - Review mode needs routes with `id = "local"` and `id = "capable"`, and takes
+    `--switchyard-threshold` beside the file.
+  - Judge mode needs a route with `id = "switchyard"`, and its threshold is in the file.
 
 glq-code accepts Switchyard's 0.4 releases only: before 1.0, a minor release may change the
 routes schema.
+
+The measurements below are judge mode, from before review mode existed.
 
 **Wiring test** (one RTX PRO 4500 32 GB, vLLM 0.33.0, Nemotron 3.5 Lightning 4 bpw, 2026-12-01).
 Both tiers pointed at the local vLLM, so no OpenRouter call was made.

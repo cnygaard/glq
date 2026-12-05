@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 from glq import fit
 from glq import switchyard as sy
+from glq import switchyard_review as swr
 from glq.chat import (DEFAULT_BASE_URL, _available_ram_bytes, _gpu_name,
                       _installed_config, _model_max_len, _ram_bytes,
                       _server_port, _swap_bytes, _vram_bytes, add_dspark_flags,
@@ -121,9 +122,10 @@ _EPILOG = """examples:
   glq-code -- --resume                   = pi --resume     (pick a session to resume)
   glq-code --max-model-len 65536 -- -c   glq-code's own flags first, pi's after `--`
   glq-code --switchyard --switchyard-model <openrouter id>
-                                         route each task: the local model, or an
-                                         OpenRouter model when the local one rates
-                                         the task beyond it (needs OPENROUTER_API_KEY)
+                                         the local model answers first and rates its
+                                         own answer; a probably-wrong answer, or a
+                                         stuck turn, goes to the OpenRouter model
+                                         (needs OPENROUTER_API_KEY)
 
 Everything after `--` is handed to pi verbatim; run `pi --help` for its flags. Note they
 take two dashes or one letter -- `--resume` or `-r`, never `-resume`."""
@@ -283,14 +285,16 @@ def _tcp_port(text: str) -> int:
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 _SWITCHYARD_SETTINGS = ("switchyard_model", "switchyard_threshold", "switchyard_port",
-                        "switchyard_config")
+                        "switchyard_config", "switchyard_mode")
 
 
-def _own_routes(path: Path):
+def _own_routes(path: Path, mode: str = "judge"):
     """`(context_window | None, None)` for a routes file of the user's, or `(None, error)`.
 
-    Only what glq-code itself depends on is checked here: pi asks Switchyard for the model
-    `switchyard`, so the file needs a route of that id. Everything else is Switchyard's dry run.
+    Only what glq-code itself depends on is checked here. In judge mode pi asks Switchyard for
+    the model `switchyard`; in review mode glq-code's proxy asks for `local` and `capable`. The
+    file needs routes of those ids, and pi's window is the smallest they declare. Everything
+    else is Switchyard's dry run.
     """
     try:
         doc = tomllib.loads(path.read_text())
@@ -299,14 +303,24 @@ def _own_routes(path: Path):
     except tomllib.TOMLDecodeError as exc:
         return None, f"the routes file {path} is not valid TOML: {exc}"
     routes = doc.get("routes") if isinstance(doc.get("routes"), dict) else {}
-    route = next((r for r in routes.values()
-                  if isinstance(r, dict) and r.get("id") == sy.ROUTE_ID), None)
-    if route is None:
-        return None, (f'the routes file {path} has no route with id = "{sy.ROUTE_ID}".\n'
-                      f'  pi asks Switchyard for the model "{sy.ROUTE_ID}", so glq-code needs a '
-                      f"route of that id.")
-    ctx = route.get("context_window")
-    return (ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None), None
+    wanted = (sy.LOCAL_ROUTE, sy.CAPABLE_ROUTE) if mode == "review" else (sy.ROUTE_ID,)
+    windows = []
+    for rid in wanted:
+        route = next((r for r in routes.values()
+                      if isinstance(r, dict) and r.get("id") == rid), None)
+        if route is None:
+            if mode == "review":
+                why = (f'  In review mode glq-code sends each request to the route "'
+                       f'{sy.LOCAL_ROUTE}" or "{sy.CAPABLE_ROUTE}".\n  For a file with a '
+                       f'"{sy.ROUTE_ID}" route of your own, pass --switchyard-mode judge.')
+            else:
+                why = (f'  pi asks Switchyard for the model "{sy.ROUTE_ID}", so glq-code needs '
+                       f"a route of that id.")
+            return None, f'the routes file {path} has no route with id = "{rid}".\n{why}'
+        ctx = route.get("context_window")
+        if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+            windows.append(ctx)
+    return (min(windows) if windows else None), None
 
 
 def _switchyard_preflight(args, cfg):
@@ -316,15 +330,26 @@ def _switchyard_preflight(args, cfg):
     Each of these would otherwise fail after minutes of weight loading, or worse, quietly: a
     capable-tier id OpenRouter does not list fails every escalated task, and only those.
     """
+    mode = args.switchyard_mode or cfg.get("switchyard_mode") or sy.DEFAULT_MODE
+    if mode not in sy.MODES:
+        return None, (f"switchyard_mode in glq's config.json is {mode!r}; it must be one of "
+                      f"{', '.join(sy.MODES)}.")
     own = Path(args.switchyard_config).expanduser() if args.switchyard_config else None
     slug = ctx = None
     if own is not None:
-        for flag, value in (("--switchyard-model", args.switchyard_model),
-                            ("--switchyard-threshold", args.switchyard_threshold)):
+        # Review mode's threshold is glq-code's own (the proxy rates answers), so it goes
+        # beside your file. The judge's threshold is a line in the file, so a flag would be
+        # ignored there.
+        clashes = [("--switchyard-model", args.switchyard_model)]
+        if mode == "judge":
+            clashes.append(("--switchyard-threshold", args.switchyard_threshold))
+        for flag, value in clashes:
             if value is not None:
-                return None, (f"{flag} cannot be combined with --switchyard-config: the models "
-                              f"and the threshold come from your routes file ({own}).")
-        ctx, err = _own_routes(own)
+                what = ("the models and the threshold come" if mode == "judge"
+                        else "the models come")
+                return None, (f"{flag} cannot be combined with --switchyard-config: {what} "
+                              f"from your routes file ({own}).")
+        ctx, err = _own_routes(own, mode)
         if err:
             return None, err
     else:
@@ -377,7 +402,36 @@ def _switchyard_preflight(args, cfg):
     threshold = (args.switchyard_threshold if args.switchyard_threshold is not None
                  else sy.DEFAULT_THRESHOLD)
     return SimpleNamespace(binary=binary, slug=slug, ctx=ctx, port=port, threshold=threshold,
-                           own=own), None
+                           own=own, mode=mode), None
+
+
+def _review_banner(plan, router, *, model, cfg_path, window):
+    """Review mode, said once before vLLM loads."""
+    capable = plan.slug or "the capable route"
+    head = (f"  switchyard: pi -> glq-code's review proxy -> {router.base_url}/v1, routes "
+            f"\"{sy.LOCAL_ROUTE}\" and \"{sy.CAPABLE_ROUTE}\"")
+    if plan.own is not None:
+        lines = [f"{head}, from your routes file {cfg_path}.",
+                 "  glq-code did not check which models it names or what they cost."]
+    else:
+        lines = [f"{head}.",
+                 f"    local    {model}",
+                 f"             answers first, then rates its own final answer through "
+                 f"/v1/systemone",
+                 f"    capable  {plan.slug} on OpenRouter, billed to your OpenRouter account",
+                 f"  routes: {cfg_path}"]
+    lines += [
+        f"  An answer stays local when the local model rates P(solved) >= {plan.threshold}. "
+        f"Below that,",
+        f"  the same request goes to {capable}, which keeps the turn until your next message.",
+        f"  So does a turn that repeats one tool call {swr.REPEAT_LIMIT} times, or is rated "
+        f"stuck {swr.STUCK_CONFIRM} times in a row",
+        f"  (asked from step {swr.STUCK_FROM}, every {swr.STUCK_EVERY} steps). A rating that "
+        f"fails keeps the local answer.",
+        f"  router log: {sy.log_path()}   routing log: {sy.routing_log_path()}",
+        f"  review log: {swr.log_path()}",
+        f"  pi window: {window} tokens"]
+    print("\n".join(lines), file=sys.stderr)
 
 
 def _switchyard_banner(plan, router, *, model, cfg_path, judge_tokens, judge_off, window):
@@ -457,21 +511,27 @@ def main(argv=None) -> int:
     # Off unless asked for by name: the router can send work to a paid model. Every other
     # --switchyard-* flag is refused without it, rather than quietly ignored.
     p.add_argument("--switchyard", action="store_true",
-                   help="route pi through NVIDIA's Switchyard: the served model answers and "
-                        "judges each new task, and a task it rates beyond itself goes to "
-                        "--switchyard-model on OpenRouter (billed there; needs "
+                   help="route pi through NVIDIA's Switchyard: the served model answers first "
+                        "and rates its own answer, and a probably-wrong answer or a stuck turn "
+                        "goes to --switchyard-model on OpenRouter (billed there; needs "
                         "OPENROUTER_API_KEY and the switchyard component)")
+    p.add_argument("--switchyard-mode", choices=sy.MODES, default=None,
+                   help=f"review: the local model answers, then rates its answer through "
+                        f"/v1/systemone (default). judge: it judges each task before anyone "
+                        f"answers. Or switchyard_mode in glq's config.json")
     p.add_argument("--switchyard-model", default=None, metavar="ID",
                    help="the OpenRouter model id for tasks the local model hands on (no "
                         "default; or switchyard_model in glq's config.json)")
     p.add_argument("--switchyard-threshold", type=_unit_interval, default=None, metavar="P",
-                   help=f"the lowest p_solve the judge must give a task for it to stay local "
-                        f"(default {sy.DEFAULT_THRESHOLD}; higher sends more to OpenRouter)")
+                   help=f"review: the lowest P(solved) that keeps a local answer. judge: the "
+                        f"lowest p_solve that keeps a task local (default "
+                        f"{sy.DEFAULT_THRESHOLD}; higher sends more to OpenRouter)")
     p.add_argument("--switchyard-port", type=_tcp_port, default=None, metavar="PORT",
                    help=f"the router's port on 127.0.0.1 (default {sy.DEFAULT_PORT})")
     p.add_argument("--switchyard-config", default=None, metavar="PATH",
                    help=f"serve your own Switchyard routes file instead of the generated one; "
-                        f"it needs a route with id = \"{sy.ROUTE_ID}\"")
+                        f"review mode needs routes with id = \"{sy.LOCAL_ROUTE}\" and "
+                        f"\"{sy.CAPABLE_ROUTE}\", judge mode one with id = \"{sy.ROUTE_ID}\"")
     p.add_argument("--ready-timeout", type=positive_seconds,
                    default=DEFAULT_READY_TIMEOUT, metavar="SECONDS")
     p.add_argument("--no-serve", dest="serve", action="store_false",
@@ -741,20 +801,31 @@ def main(argv=None) -> int:
     # vLLM). Its routes file needs the served window and the served id, so this comes after the
     # plan; Switchyard's own dry run still rejects a bad file before vLLM loads.
     router = None
+    review = None
     if _sw_plan is not None:
         # pi compacts at one window for both tiers, so it gets the smaller: past the OpenRouter
         # model's, an escalated turn would be refused (Switchyard's pi guide says the same).
         _route_window = (min(supervisor.max_model_len, _sw_plan.ctx) if _sw_plan.ctx
                          else supervisor.max_model_len)
+        # In judge mode these are the judge's request fields; in review mode the same fields
+        # turn reasoning off for /v1/systemone, which reads the first generated token.
         _judge_body, _judge_tokens = judge_request(args.model)
         if _sw_plan.own is not None:
             _routes_path = _sw_plan.own
+        elif _sw_plan.mode == "review":
+            _routes_path = sy.write_routes(sy.routes_path(), sy.routes_toml(
+                mode="review", local_base_url=args.base_url, local_model=pi_model,
+                capable_model=_sw_plan.slug, context_window=_route_window))
         else:
             _routes_path = sy.write_routes(sy.routes_path(), sy.routes_toml(
                 local_base_url=args.base_url, local_model=pi_model,
                 capable_model=_sw_plan.slug, judge_body=_judge_body,
                 judge_max_tokens=_judge_tokens, threshold=_sw_plan.threshold,
                 context_window=_route_window))
+        if _sw_plan.mode == "review":
+            # Pure objects: nothing binds or connects until the router is up.
+            review = swr.ReviewPolicy(swr.Rater(args.base_url, pi_model, _judge_body),
+                                      _sw_plan.threshold, log=swr.jsonl_log(swr.log_path()))
         # The environment, key included, is how the key reaches the router: never argv, never
         # the routes file (which names the variable only).
         _sw_env = dict(os.environ)
@@ -765,9 +836,13 @@ def main(argv=None) -> int:
             return 2
         router = sy.SwitchyardServer(binary=_sw_plan.binary, config=_routes_path,
                                      port=_sw_plan.port, env=_sw_env)
-        _switchyard_banner(_sw_plan, router, model=pi_model, cfg_path=_routes_path,
-                           judge_tokens=_judge_tokens, judge_off=bool(_judge_body),
+        if review is not None:
+            _review_banner(_sw_plan, router, model=pi_model, cfg_path=_routes_path,
                            window=_route_window)
+        else:
+            _switchyard_banner(_sw_plan, router, model=pi_model, cfg_path=_routes_path,
+                               judge_tokens=_judge_tokens, judge_off=bool(_judge_body),
+                               window=_route_window)
 
     fields = pi_model_fields(args.model)
     if adapter is not None:
@@ -778,13 +853,17 @@ def main(argv=None) -> int:
                     context_window=supervisor.max_model_len,
                     max_tokens=pi_max_tokens(supervisor.max_model_len),
                     model_fields={pi_model: fields})
-    if router is not None:
+
+    def _pi_router_entry(base_url):
         # A provider of its own beside `glq`, so `pi --provider glq` still reaches vLLM
         # directly. No per-family reasoning levels: the two tiers take different controls.
-        write_pi_models(_pi_config, router.base_url + "/v1", [sy.ROUTE_ID],
+        write_pi_models(_pi_config, base_url + "/v1", [sy.ROUTE_ID],
                         context_window=_route_window,
                         max_tokens=pi_max_tokens(_route_window),
                         provider=sy.PI_PROVIDER, compat=sy.PI_COMPAT)
+
+    if router is not None and review is None:
+        _pi_router_entry(router.base_url)
 
     # `kill` and a closed terminal end the process without unwinding the context
     # manager below; turn them into SystemExit so the server still comes down.
@@ -834,9 +913,29 @@ def main(argv=None) -> int:
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        pi_cmd = [str(pi), "--provider", sy.PI_PROVIDER, "--model", sy.ROUTE_ID, *passthrough]
         try:
-            return _run_pi([str(pi), "--provider", sy.PI_PROVIDER, "--model", sy.ROUTE_ID,
-                            *passthrough], env)
+            if review is None:
+                return _run_pi(pi_cmd, env)
+            # The served model must answer /v1/systemone sensibly before any answer depends on
+            # it: one obvious question, now that vLLM is up. A model that cannot is refused
+            # rather than silently keeping every answer local.
+            _ok, _detail = review.rater.probe()
+            if not _ok:
+                print(f"error: {pi_model} does not rate answers through /v1/systemone "
+                      f"({_detail}).\n  Review mode needs it; pass --switchyard-mode judge to "
+                      f"have the model judge each task before answering instead.",
+                      file=sys.stderr)
+                return 2
+            proxy = swr.ReviewProxy(router_url=router.base_url, policy=review)
+            try:
+                _pi_router_entry(proxy.base_url)
+                proxy.start()
+                print(f"  review: the probe question rated {_detail}", file=sys.stderr)
+                return _run_pi(pi_cmd, env)
+            finally:
+                proxy.stop()
+                print(review.summary(), file=sys.stderr)
         finally:
             try:
                 _snap = sy.stats(router.base_url)

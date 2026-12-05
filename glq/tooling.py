@@ -1053,6 +1053,9 @@ def judge_request(model_id: str) -> tuple[dict, int]:
 
     Matched on the name, like `pi_model_fields`: the switch is a chat-template fact. A copy,
     because the table is shared by every caller.
+
+    Review mode's rater (`glq.switchyard_review.Rater`) sends the same fields with each
+    `/v1/systemone` request, which reads the first generated token and so needs reasoning off.
     """
     p = profile_for(model_id, "template")
     if p is not None and p.thinking_off:

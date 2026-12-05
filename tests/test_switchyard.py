@@ -114,6 +114,54 @@ def test_a_threshold_outside_0_1_is_refused(threshold):
         _routes(threshold=threshold)
 
 
+# ---- review mode: two passthrough routes, the proxy picks one -------------------------------
+
+def _review(**kw):
+    args = dict(mode="review", local_base_url="http://127.0.0.1:8000/v1", local_model=LOCAL,
+                capable_model=SLUG, context_window=131_072)
+    args.update(kw)
+    return sy.routes_toml(**args)
+
+
+def test_review_mode_has_a_passthrough_route_per_tier_and_no_judge():
+    doc = tomllib.loads(_review())
+    assert doc["targets"] == {"local": {"id": LOCAL, "llm_client": "glq"},
+                              "capable": {"id": SLUG, "llm_client": "openrouter"}}
+    assert doc["routes"] == {
+        "local": {"id": "local", "type": "passthrough", "target": "local",
+                  "context_window": 131_072},
+        "capable": {"id": "capable", "type": "passthrough", "target": "capable",
+                    "context_window": 131_072}}
+    assert doc["llm_clients"]["openrouter"]["api_key_env"] == "OPENROUTER_API_KEY"
+    assert (sy.LOCAL_ROUTE, sy.CAPABLE_ROUTE) == ("local", "capable")
+
+
+def test_review_mode_ignores_judge_settings_it_has_no_use_for():
+    assert _review(judge_body=NO_THINK, judge_max_tokens=1024, threshold=0.9) == _review()
+
+
+def test_judge_mode_is_still_the_file_it_was():
+    """The judge route, byte for byte as #211 shipped it: the default mode moved, the file
+    did not."""
+    assert _routes() == _routes(mode="judge")
+    assert _routes().splitlines()[-11:] == [
+        "[routes.switchyard]", 'id = "switchyard"', 'type = "llm_classifier"',
+        'mode = "capability"', 'classifier_target = "judge"', 'weak_target = "local"',
+        'strong_target = "capable"', "base_threshold = 0.5", 'classify_trigger = "user_turn"',
+        "max_output_tokens = 1024", "context_window = 131072"]
+
+
+def test_judge_mode_needs_its_judge_settings():
+    with pytest.raises(ValueError, match="judge"):
+        sy.routes_toml(mode="judge", local_base_url="http://h/v1", local_model=LOCAL,
+                       capable_model=SLUG)
+
+
+def test_an_unknown_mode_is_refused():
+    with pytest.raises(ValueError, match="mode"):
+        _review(mode="vgr")
+
+
 def test_write_routes_is_private_and_atomic(tmp_path):
     path = tmp_path / "sy" / "routes.toml"
     assert sy.write_routes(path, "schema_version = 1\n") == path
@@ -455,6 +503,15 @@ def test_switchyard_itself_accepts_the_generated_file(tmp_path, judge_body, toke
     ok, out = sy.dry_run(str(_REAL), str(path), env=env)
     assert ok, out
     assert "server OK: switchyard" in out
+
+
+@pytest.mark.skipif(_REAL is None, reason="switchyard-server is not installed")
+def test_switchyard_itself_accepts_the_review_file(tmp_path):
+    path = sy.write_routes(tmp_path / "routes.toml", _review())
+    env = {**os.environ, "OPENROUTER_API_KEY": "placeholder-for-the-dry-run"}
+    ok, out = sy.dry_run(str(_REAL), str(path), env=env)
+    assert ok, out
+    assert "server OK" in out and "local" in out and "capable" in out
 
 
 @pytest.mark.skipif(_REAL is None, reason="switchyard-server is not installed")
