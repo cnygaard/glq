@@ -91,20 +91,22 @@ def test_profile_is_registered():
 
 
 def test_profile_paths_match_the_real_module_tree():
-    """Read off `Lfm2MoeForCausalLM`: the rotary is `model.pos_emb`, not `rotary_emb`, so the
-    heuristic finds nothing and the attention layers would get no position embeddings."""
+    """Read off `Lfm2MoeForCausalLM`. transformers <= 5.25 names the rotary `model.pos_emb`, so
+    the heuristic finds nothing there; 5.26 renamed it `model.rotary_emb` (same class, same
+    call). The profile names both, and the installed transformers must resolve one of them."""
     _, mod = _lfm2()
     p = qm._MODEL_PROFILES[ARCH]
     assert p["layers_attr"] == "model.layers"
     assert p["embed_attr"] == "model.embed_tokens"
-    assert p["rotary_attr"] == "model.pos_emb"
+    assert p["rotary_attr"] == ("model.rotary_emb", "model.pos_emb")
     assert p["sd_prefix"] == "model.layers"
     assert p["forward_kwargs"] == "default"
     assert p.get("trust_remote_code") is False
     with torch.device("meta"):
         model = mod.Lfm2MoeForCausalLM(_real_config())
-    for attr in ("layers_attr", "embed_attr", "rotary_attr"):
+    for attr in ("layers_attr", "embed_attr"):
         assert qm._resolve_attr(model, p[attr]) is not None, attr
+    assert type(qm.get_rotary_emb(model, p)).__name__ == "Lfm2MoeRotaryEmbedding"
 
 
 def test_profile_passes_no_4d_causal_mask():
