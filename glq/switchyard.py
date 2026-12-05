@@ -2,8 +2,13 @@
 
 Switchyard (https://github.com/NVIDIA-NeMo/Switchyard, Apache-2.0) is an OpenAI-compatible proxy
 that picks a model per request. glq-code runs its `switchyard-server` (a Rust binary, built by
-the installer's `switchyard` component) with a route of type `llm_classifier`, mode
-`capability`:
+the installer's `switchyard` component) in one of two modes.
+
+**review** (the default): one `passthrough` route per tier, `local` and `capable`. glq-code's
+own proxy (`glq.switchyard_review`) sits between pi and the router, lets the local model answer
+first, rates the answer through vLLM's `/v1/systemone`, and picks the route.
+
+**judge**: a route of type `llm_classifier`, mode `capability`:
 
 * the **local GLQ model** answers, and also **judges** each new user task: Switchyard asks it for
   `p_solve`, the chance that it (the efficient tier) finishes the whole task;
@@ -48,6 +53,14 @@ CARGO_INSTALL = f"cargo install --locked {SERVER_BIN} --version {SWITCHYARD_VERS
 
 #: The route's public model id: what pi sends as `model`, and pi's model id in its config.
 ROUTE_ID = "switchyard"
+#: Review mode's two passthrough routes. pi still asks for `ROUTE_ID`, from glq-code's review
+#: proxy (`glq.switchyard_review`), which picks one of these per request.
+LOCAL_ROUTE = "local"
+CAPABLE_ROUTE = "capable"
+#: `review`: the local model answers first and rates its own answer (the default).
+#: `judge`: the local model judges each task before anyone answers it.
+MODES = ("review", "judge")
+DEFAULT_MODE = "review"
 #: pi's provider name for the router, beside the `glq` one that reaches vLLM directly.
 PI_PROVIDER = "switchyard"
 DEFAULT_PORT = 4000
@@ -191,19 +204,29 @@ def _table(name: str, fields: dict) -> list[str]:
 
 
 def routes_toml(*, local_base_url: str, local_model: str, capable_model: str,
-                judge_body: dict, judge_max_tokens: int, threshold: float = DEFAULT_THRESHOLD,
+                mode: str = "judge", judge_body: dict | None = None,
+                judge_max_tokens: int | None = None, threshold: float = DEFAULT_THRESHOLD,
                 context_window: int | None = None,
                 capable_base_url: str = OPENROUTER_BASE_URL,
                 capable_key_env: str | None = OPENROUTER_KEY_ENV) -> str:
     """The routes file for one glq-code session.
 
-    `judge` and `local` are two targets on the same served model: Switchyard keeps per-target
-    `extra_body`, so the judge's call can turn reasoning off while the answers keep it. Target
-    names are what `/v1/stats` breaks calls down by, which is how the exit summary tells the two
-    tiers apart even when both name one model id.
+    `judge` mode: `judge` and `local` are two targets on the same served model. Switchyard keeps
+    per-target `extra_body`, so the judge's call can turn reasoning off while the answers keep
+    it. Target names are what `/v1/stats` breaks calls down by, which is how the exit summary
+    tells the two tiers apart even when both name one model id.
+
+    `review` mode: one passthrough route per tier and no judge. glq-code's review proxy decides
+    which route serves each request, and rates answers itself, so the threshold and the judge
+    settings are not Switchyard's business there and are not written.
     """
-    if not (isinstance(threshold, (int, float)) and 0.0 <= float(threshold) <= 1.0):
-        raise ValueError(f"threshold must be between 0 and 1, not {threshold!r}")
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}, not {mode!r}")
+    if mode == "judge":
+        if judge_body is None or judge_max_tokens is None:
+            raise ValueError("judge mode needs judge_body and judge_max_tokens")
+        if not (isinstance(threshold, (int, float)) and 0.0 <= float(threshold) <= 1.0):
+            raise ValueError(f"threshold must be between 0 and 1, not {threshold!r}")
     lines = ["# Written by glq-code --switchyard on every start. Pass --switchyard-config to",
              "# use a file of your own instead.",
              "schema_version = 1", ""]
@@ -212,6 +235,13 @@ def routes_toml(*, local_base_url: str, local_model: str, capable_model: str,
                                                "base_url": capable_base_url,
                                                "api_key_env": capable_key_env})
     lines += _table("targets.local", {"id": local_model, "llm_client": "glq"})
+    window = int(context_window) if context_window else None
+    if mode == "review":
+        lines += _table("targets.capable", {"id": capable_model, "llm_client": "openrouter"})
+        for route in (LOCAL_ROUTE, CAPABLE_ROUTE):
+            lines += _table(f"routes.{route}", {"id": route, "type": "passthrough",
+                                                "target": route, "context_window": window})
+        return "\n".join(lines)
     lines += _table("targets.judge", {"id": local_model, "llm_client": "glq",
                                       "extra_body": dict(judge_body) or None})
     lines += _table("targets.capable", {"id": capable_model, "llm_client": "openrouter"})

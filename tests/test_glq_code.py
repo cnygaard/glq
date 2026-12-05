@@ -45,14 +45,26 @@ class _FakeSup(VllmSupervisor):
         super().__init__(**kw)
         self.events, self.kw = events, kw
 
+    @property
+    def _who(self):
+        """review mode's separate rater (a clef-flash build) is told apart from the worker."""
+        return "rater_" if "clef-flash" in (self.model or "") else ""
+
+    #: What the rater's `start()` raises, when a test wants it to. The real `start()` stops
+    #: its own half-started process before raising, so there is no `__exit__` to record.
+    rater_error = None
+
     def __enter__(self):
-        self.events.append("start")
+        if self._who and self.rater_error is not None:
+            self.events.append("rater_failed")
+            raise self.rater_error
+        self.events.append(self._who + "start")
         # we "spawned" it; the attach tests want proc None
         self.proc = None if self._attached else object()
         return self
 
     def __exit__(self, *_exc):
-        self.events.append("stop")
+        self.events.append(self._who + "stop")
         return False
 
 
@@ -1291,9 +1303,13 @@ import tomllib  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 from glq import switchyard as sy  # noqa: E402
+from glq import switchyard_review as swr  # noqa: E402
 
 SY_SLUG = "example-org/capable-model"
 GLM = "xv0y5ncu/GLM-5.3-Flash-GLQ-trellis-3inst-4bpw"
+JUDGE = ["--switchyard-mode", "judge"]
+PROXY_URL = "http://127.0.0.1:4555"
+REVIEW_EVENTS = ["start", "sw_start", "rv_start", "pi", "rv_stop", "sw_stop", "stop"]
 
 
 class _FakeRouter:
@@ -1313,9 +1329,34 @@ class _FakeRouter:
         self.events.append("sw_stop")
 
 
+class _FakeProxy:
+    """Stands in for `ReviewProxy`: no socket, a fixed port, and when it ran."""
+
+    def __init__(self, events, built, **kw):
+        self.events, self.kw, self.base_url = events, kw, PROXY_URL
+        built.append(kw)
+
+    def start(self):
+        self.events.append("rv_start")
+
+    def stop(self):
+        self.events.append("rv_stop")
+
+
+class _FakeRater:
+    def __init__(self, built, probe, base_url, model, thinking_off=None, **kw):
+        self.base_url, self.model, self.thinking_off = base_url, model, thinking_off
+        self._probe = probe
+        built.append(self)
+
+    def probe(self):
+        return self._probe
+
+
 def _run_switchyard(monkeypatch, tmp_path, argv, *, key="sk-or-test-key", server=True,
                     version="0.4.0", port_busy=False, catalog=("ok", 200_000, True),
                     dry=(True, "server OK: switchyard"), stats=None, start_error=None,
+                    probe=(True, "P(yes) 0.97, label mass 0.99, 412 ms"),
                     model=ARETE, **kw):
     """`_run_code`, plus every Switchyard seam. Returns what each one saw and glq-code's rc."""
     events, made, ran, _wrote = _run_code(monkeypatch, tmp_path, **kw)
@@ -1326,7 +1367,12 @@ def _run_switchyard(monkeypatch, tmp_path, argv, *, key="sk-or-test-key", server
     else:
         monkeypatch.setenv("OPENROUTER_API_KEY", key)
     binary = tmp_path / "cargo" / "switchyard-server"
-    seen = SimpleNamespace(looked=[], dried=[], routers=[], pi=[], stats_asked=[])
+    seen = SimpleNamespace(looked=[], dried=[], routers=[], pi=[], stats_asked=[], proxies=[],
+                           raters=[])
+    monkeypatch.setattr(swr, "ReviewProxy", lambda **pkw: _FakeProxy(events, seen.proxies,
+                                                                     **pkw))
+    monkeypatch.setattr(swr, "Rater", lambda *a, **rkw: _FakeRater(seen.raters, probe, *a,
+                                                                   **rkw))
     monkeypatch.setattr(sy, "find_server", lambda: binary if server else None)
     monkeypatch.setattr(sy, "server_version", lambda b, **k: version)
     monkeypatch.setattr(sy, "port_in_use", lambda port, **k: port_busy)
@@ -1355,31 +1401,135 @@ def _routes(r):
 
 
 def test_switchyard_runs_inside_the_server_s_lifetime(monkeypatch, tmp_path):
-    """vLLM first (the router forwards to it), the router second, pi last; stopped in reverse."""
+    """vLLM first (the router forwards to it), the router second, the review proxy third, pi
+    last; stopped in reverse."""
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
     assert r.rc == 0
-    assert r.events == ["start", "sw_start", "pi", "sw_stop", "stop"]
+    assert r.events == REVIEW_EVENTS
 
 
-def test_pi_talks_to_the_router_s_route(monkeypatch, tmp_path):
+def test_judge_mode_runs_without_the_review_proxy(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--", "--continue"])
+                                                *JUDGE])
+    assert r.rc == 0
+    assert r.events == ["start", "sw_start", "pi", "sw_stop", "stop"]
+    assert r.proxies == [] and r.raters == []
+
+
+@pytest.mark.parametrize("mode", [[], JUDGE])
+def test_pi_talks_to_the_router_s_route(monkeypatch, tmp_path, mode):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                *mode, "--", "--continue"])
     cmd, _env = r.ran[0]
     assert cmd[1:] == ["--provider", "switchyard", "--model", "switchyard", "--continue"]
 
 
-def test_a_crashing_pi_still_stops_the_router_then_the_server(monkeypatch, tmp_path):
-    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
-                        pi_exit=RuntimeError("pi fell over"))
+@pytest.mark.parametrize("mode,order", [([], REVIEW_EVENTS),
+                                        (JUDGE, ["start", "sw_start", "pi", "sw_stop", "stop"])])
+def test_a_crashing_pi_still_stops_the_router_then_the_server(monkeypatch, tmp_path, mode,
+                                                               order):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                *mode], pi_exit=RuntimeError("pi fell over"))
     assert isinstance(r.raised, RuntimeError)
-    assert r.events == ["start", "sw_start", "pi", "sw_stop", "stop"]
+    assert r.events == order
+
+
+# -- review mode: the local model answers first and rates its own answer ---------------------
+
+def test_review_mode_routes_each_tier_through_its_own_passthrough(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                "--max-model-len", "65536"])
+    doc = _routes(r)
+    assert set(doc["targets"]) == {"local", "capable"}
+    assert doc["targets"]["local"]["id"] == ARETE and doc["targets"]["capable"]["id"] == SY_SLUG
+    assert {k: v["type"] for k, v in doc["routes"].items()} == {"local": "passthrough",
+                                                                "capable": "passthrough"}
+    assert doc["routes"]["local"]["context_window"] == 65536
+
+
+def test_pi_talks_to_the_review_proxy_which_talks_to_the_router(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                "--switchyard-port", "4100",
+                                                "--max-model-len", "65536"])
+    glq_entry, router = r.pi
+    assert glq_entry["base_url"] == "http://127.0.0.1:8000/v1"
+    assert router["provider"] == "switchyard" and router["ids"] == ["switchyard"]
+    assert router["base_url"] == PROXY_URL + "/v1"
+    assert router["compat"] == sy.PI_COMPAT
+    assert router["context_window"] == 65536
+    (proxy,) = r.proxies
+    assert proxy["router_url"] == "http://127.0.0.1:4100"
+
+
+def test_the_served_model_rates_through_systemone_with_reasoning_off(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    (rater,) = r.raters
+    assert rater.base_url == "http://127.0.0.1:8000/v1" and rater.model == ARETE
+    assert rater.thinking_off == {"chat_template_kwargs": {"enable_thinking": False}}
+    policy = r.proxies[0]["policy"]
+    assert policy.rater is rater and policy.threshold == 0.5
+
+
+def test_the_threshold_flag_reaches_the_review(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                "--switchyard-threshold", "0.7"])
+    assert r.proxies[0]["policy"].threshold == 0.7
+
+
+def test_a_model_that_cannot_rate_is_refused_and_everything_comes_down(monkeypatch, tmp_path,
+                                                                        capsys):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
+                        probe=(False, "HTTP 404: Not Found"))
+    err = capsys.readouterr().err
+    assert r.rc == 2
+    assert r.events == ["start", "sw_start", "sw_stop", "stop"] and r.ran == []
+    assert r.proxies == []
+    assert "/v1/systemone" in err and "HTTP 404" in err and "--switchyard-mode judge" in err
+
+
+def test_the_review_summary_is_printed_when_pi_exits(monkeypatch, tmp_path, capsys):
+    _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    err = capsys.readouterr().err
+    assert "switchyard review: no answers were rated" in err
+    assert err.index("switchyard review:") > err.index("review log:")   # after the banner
+
+
+def test_the_review_log_goes_under_glq_home(monkeypatch, tmp_path, capsys):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    assert str(r.home / "switchyard" / "review.jsonl") in capsys.readouterr().err
+
+
+def test_the_review_banner_says_what_escalates_and_who_pays(monkeypatch, tmp_path, capsys):
+    _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    err = capsys.readouterr().err
+    assert "/v1/systemone" in err and "P(solved) >= 0.5" in err
+    assert "billed" in err and "keeps the local answer" in err
+
+
+def test_the_mode_can_come_from_the_installed_config(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
+                        cfg={"switchyard_mode": "judge"})
+    assert r.rc == 0 and "switchyard" in _routes(r)["routes"] and r.proxies == []
+
+
+def test_a_bad_mode_in_the_installed_config_is_refused(monkeypatch, tmp_path, capsys):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
+                        cfg={"switchyard_mode": "vgr"})
+    _refused(r, capsys, "switchyard_mode", "vgr")
+
+
+def test_an_unknown_mode_flag_is_a_parse_error(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                "--switchyard-mode", "vgr"])
+    assert isinstance(r.raised, SystemExit) and r.raised.code == 2
+    assert r.events == []
 
 
 def test_the_routes_file_puts_the_local_model_on_both_local_roles(monkeypatch, tmp_path):
     """The served model answers (`local`) and judges (`judge`); OpenRouter is `capable`. The
     judge's call turns Arete's reasoning off: Switchyard reads the verdict from `content`."""
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--max-model-len", "65536"])
+                                                "--max-model-len", "65536", *JUDGE])
     doc = _routes(r)
     assert doc["llm_clients"]["glq"]["base_url"] == "http://127.0.0.1:8000/v1"
     assert doc["llm_clients"]["openrouter"]["api_key_env"] == "OPENROUTER_API_KEY"
@@ -1412,7 +1562,7 @@ def test_the_router_inherits_the_key_through_its_environment(monkeypatch, tmp_pa
 
 def test_the_threshold_flag_reaches_the_route(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--switchyard-threshold", "0.7"])
+                                                "--switchyard-threshold", "0.7", *JUDGE])
     assert _routes(r)["routes"]["switchyard"]["base_threshold"] == 0.7
 
 
@@ -1426,8 +1576,8 @@ def test_a_threshold_outside_0_1_is_a_parse_error(monkeypatch, tmp_path, bad):
 
 def test_a_judge_that_cannot_stop_reasoning_gets_room_and_a_warning(monkeypatch, tmp_path,
                                                                     capsys):
-    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
-                        model=GLM)
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                *JUDGE], model=GLM)
     assert r.rc == 0
     assert "extra_body" not in _routes(r)["targets"]["judge"]
     assert _routes(r)["routes"]["switchyard"]["max_output_tokens"] == 8192
@@ -1445,14 +1595,14 @@ def test_the_router_is_built_with_the_file_it_was_checked_with(monkeypatch, tmp_
 
 def test_another_port_moves_the_router_and_pi_with_it(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--switchyard-port", "4100"])
+                                                "--switchyard-port", "4100", *JUDGE])
     assert r.routers[0]["port"] == 4100
     assert r.pi[-1]["base_url"] == "http://127.0.0.1:4100/v1"
 
 
 def test_pi_gets_a_switchyard_provider_beside_the_glq_one(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--max-model-len", "65536"])
+                                                "--max-model-len", "65536", *JUDGE])
     glq_entry, router = r.pi
     assert glq_entry["base_url"] == "http://127.0.0.1:8000/v1" and glq_entry["ids"] == [ARETE]
     assert glq_entry.get("provider", "glq") == "glq"
@@ -1468,10 +1618,18 @@ def test_pi_s_window_is_the_smaller_of_the_two_models(monkeypatch, tmp_path):
     """Switchyard's pi guide: use the smallest context window among the route's targets. pi
     compacts at that window; past it the OpenRouter model would refuse the turn."""
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
-                                                "--max-model-len", "65536"],
+                                                "--max-model-len", "65536", *JUDGE],
                         catalog=("ok", 32_768, True))
     assert r.pi[-1]["context_window"] == 32_768
     assert _routes(r)["routes"]["switchyard"]["context_window"] == 32_768
+
+
+def test_pi_s_window_is_the_smaller_of_the_two_models_in_review_mode_too(monkeypatch, tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
+                                                "--max-model-len", "65536"],
+                        catalog=("ok", 32_768, True))
+    assert r.pi[-1]["context_window"] == 32_768
+    assert {v["context_window"] for v in _routes(r)["routes"].values()} == {32_768}
 
 
 def test_the_model_can_come_from_the_installed_config(monkeypatch, tmp_path):
@@ -1505,8 +1663,9 @@ def test_unreadable_stats_print_nothing(monkeypatch, tmp_path, capsys):
     assert "answered" not in err and sy.stats_line({}) not in err
 
 
-def test_the_banner_names_both_models_and_who_pays(monkeypatch, tmp_path, capsys):
-    _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+@pytest.mark.parametrize("mode", [[], JUDGE])
+def test_the_banner_names_both_models_and_who_pays(monkeypatch, tmp_path, capsys, mode):
+    _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG, *mode])
     err = capsys.readouterr().err
     assert SY_SLUG in err and ARETE in err
     assert "OpenRouter" in err and "billed" in err
@@ -1612,7 +1771,8 @@ def test_a_router_that_fails_to_start_frees_the_gpu(monkeypatch, tmp_path, capsy
 
 @pytest.mark.parametrize("flag", [["--switchyard-model", SY_SLUG], ["--switchyard-port", "4100"],
                                   ["--switchyard-threshold", "0.6"],
-                                  ["--switchyard-config", "/tmp/routes.toml"]])
+                                  ["--switchyard-config", "/tmp/routes.toml"],
+                                  ["--switchyard-mode", "judge"]])
 def test_a_switchyard_setting_without_the_flag_is_refused(monkeypatch, tmp_path, capsys, flag):
     """The router can send work to a paid model, so only `--switchyard` turns it on."""
     r = _run_switchyard(monkeypatch, tmp_path, flag)
@@ -1631,11 +1791,27 @@ context_window = 32768
 """
 
 
+MY_REVIEW_ROUTES = """schema_version = 1
+
+[routes.a]
+id = "local"
+type = "passthrough"
+target = "mine"
+context_window = 65536
+
+[routes.b]
+id = "capable"
+type = "passthrough"
+target = "theirs"
+context_window = 32768
+"""
+
+
 def test_your_own_routes_file_is_checked_and_served_as_it_is(monkeypatch, tmp_path):
     mine = tmp_path / "my-routes.toml"
     mine.write_text(MY_ROUTES)
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
-                                                "--max-model-len", "65536"], key=None)
+                                                "--max-model-len", "65536", *JUDGE], key=None)
     assert r.rc == 0, r.raised
     assert r.looked == [], "no OpenRouter model was named, so none is looked up"
     assert r.dried[0][1] == str(mine)
@@ -1648,7 +1824,7 @@ def test_your_route_s_window_bounds_pi_s(monkeypatch, tmp_path):
     mine = tmp_path / "my-routes.toml"
     mine.write_text(MY_ROUTES)
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
-                                                "--max-model-len", "65536"], key=None)
+                                                "--max-model-len", "65536", *JUDGE], key=None)
     assert r.pi[-1]["context_window"] == 32768
 
 
@@ -1657,9 +1833,32 @@ def test_a_routes_file_without_the_switchyard_route_is_refused(monkeypatch, tmp_
     turn with an unknown-model error after vLLM had loaded."""
     mine = tmp_path / "my-routes.toml"
     mine.write_text(MY_ROUTES.replace('id = "switchyard"', 'id = "auto"'))
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
+                                                *JUDGE], key=None)
+    _refused(r, capsys, 'id = "switchyard"', str(mine))
+
+
+def test_your_own_review_routes_are_served_with_your_threshold(monkeypatch, tmp_path):
+    """In review mode the threshold is glq-code's, not Switchyard's, so it goes beside your
+    file; the smaller of your two windows bounds pi's."""
+    mine = tmp_path / "my-routes.toml"
+    mine.write_text(MY_REVIEW_ROUTES)
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
+                                                "--switchyard-threshold", "0.8",
+                                                "--max-model-len", "131072"], key=None)
+    assert r.rc == 0, r.raised
+    assert str(r.routers[0]["config"]) == str(mine) and mine.read_text() == MY_REVIEW_ROUTES
+    assert r.proxies[0]["policy"].threshold == 0.8
+    assert r.pi[-1]["context_window"] == 32768
+
+
+@pytest.mark.parametrize("missing", ["local", "capable"])
+def test_a_review_routes_file_needs_both_routes(monkeypatch, tmp_path, capsys, missing):
+    mine = tmp_path / "my-routes.toml"
+    mine.write_text(MY_REVIEW_ROUTES.replace(f'id = "{missing}"', 'id = "other"'))
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine)],
                         key=None)
-    _refused(r, capsys, 'id = "switchyard"', str(mine))
+    _refused(r, capsys, f'id = "{missing}"', str(mine), "--switchyard-mode judge")
 
 
 def test_an_unreadable_routes_file_is_refused(monkeypatch, tmp_path, capsys):
@@ -1684,6 +1883,8 @@ def test_without_the_flag_switchyard_is_never_touched(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, [], key=None)
     for name in ("find_server", "openrouter_model", "dry_run", "port_in_use", "SwitchyardServer"):
         monkeypatch.setattr(sy, name, boom)
+    for name in ("Rater", "ReviewProxy", "ReviewPolicy"):
+        monkeypatch.setattr(swr, name, boom)
     rc = code.main(["--model", ARETE])
     assert r.rc == 0 and rc == 0
     assert r.events[:3] == ["start", "pi", "stop"]
@@ -1693,12 +1894,21 @@ def test_without_the_flag_switchyard_is_never_touched(monkeypatch, tmp_path):
 @pytest.mark.parametrize("extra", [["--switchyard-model", SY_SLUG],
                                    ["--switchyard-threshold", "0.6"]])
 def test_your_own_routes_file_cannot_be_overridden_by_flags(monkeypatch, tmp_path, capsys, extra):
-    """The models and the threshold live in your file; a flag beside it would be ignored."""
+    """The models and the judge's threshold live in your file; a flag beside it would be
+    ignored."""
     mine = tmp_path / "my-routes.toml"
     mine.write_text(MY_ROUTES)
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
-                                                *extra], key=None)
+                                                *extra, *JUDGE], key=None)
     _refused(r, capsys, "--switchyard-config", extra[0])
+
+
+def test_your_own_review_routes_file_still_names_the_models(monkeypatch, tmp_path, capsys):
+    mine = tmp_path / "my-routes.toml"
+    mine.write_text(MY_REVIEW_ROUTES)
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-config", str(mine),
+                                                "--switchyard-model", SY_SLUG], key=None)
+    _refused(r, capsys, "--switchyard-config", "--switchyard-model")
 
 
 @pytest.mark.parametrize("bad", ["0", "70000", "http"])
@@ -1707,3 +1917,172 @@ def test_a_router_port_outside_the_port_range_is_a_parse_error(monkeypatch, tmp_
                                                 "--switchyard-port", bad])
     assert isinstance(r.raised, SystemExit) and r.raised.code == 2
     assert r.events == []
+
+
+# -- review mode: clef-flash rates on a server of its own above 24 GiB -----------------------
+
+from glq import switchyard_rater as swrt  # noqa: E402
+
+ARETE_BYTES = 18_236_907_824
+CLEF4, CLEF2 = swrt.RATER_BUILDS
+RATER_EVENTS = ["rater_start", "start", "sw_start", "rv_start", "pi", "rv_stop", "sw_stop",
+                "stop", "rater_stop"]
+
+
+def _run_review(monkeypatch, tmp_path, argv=(), *, vram_gib, weights=ARETE_BYTES,
+                rater_error=None, **kw):
+    """Review mode on a sized card, with the window lookups stubbed (they reach the Hub)."""
+    monkeypatch.setattr(_FakeSup, "rater_error", rater_error)
+    monkeypatch.setattr(code, "_model_max_len", lambda repo: 262_144)
+    monkeypatch.setattr(code, "checkpoint_mtp", lambda repo: (0, False, 64))
+    return _run_switchyard(monkeypatch, tmp_path,
+                           ["--switchyard", "--switchyard-model", SY_SLUG, *argv],
+                           vram_gib=vram_gib, ram_gib=64, weights_gib=weights / GIB, **kw)
+
+
+def _built(r, model):
+    return [m for m in r.made if m["model"] == model]
+
+
+@pytest.mark.parametrize("vram_gib", [31.4, 31.86, 47.4, 95.6])
+def test_above_24_gib_clef_rates_on_a_server_of_its_own(monkeypatch, tmp_path, vram_gib):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=vram_gib)
+    assert r.rc == 0, r.raised
+    assert r.events == RATER_EVENTS
+    (rater_kw,) = _built(r, CLEF4.repo)
+    assert rater_kw["port"] not in (8000, sy.DEFAULT_PORT)
+    assert rater_kw["log_path"].name == "vllm-rater.log"
+    assert rater_kw["gpu_memory_utilization"] == swrt.rater_utilization(
+        CLEF4, int(vram_gib * GIB))
+    # The worker that served was planned around the rater.
+    assert _built(r, ARETE)[-1]["reserved_bytes"] == CLEF4.reserved_bytes
+    (rater,) = r.raters
+    assert rater.base_url == f"http://127.0.0.1:{rater_kw['port']}/v1"
+    assert rater.model == CLEF4.repo and rater.thinking_off == swrt.THINKING_OFF
+
+
+def test_on_32_gib_the_worker_s_window_makes_room_for_the_rater(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=31.86)
+    glq_entry = r.pi[0]
+    assert glq_entry["context_window"] == 16384      # 65,536 alone
+
+
+@pytest.mark.parametrize("vram_gib", [22.49, 23.99, 24.0])
+def test_on_24_gib_or_less_the_worker_rates_itself(monkeypatch, tmp_path, capsys, vram_gib):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=vram_gib, argv=["--force"])
+    assert r.rc == 0, r.raised
+    assert r.events == REVIEW_EVENTS
+    assert _built(r, CLEF4.repo) == [] and _built(r, CLEF2.repo) == []
+    assert all(m.get("reserved_bytes", 0) == 0 for m in r.made)
+    (rater,) = r.raters
+    assert rater.base_url == "http://127.0.0.1:8000/v1" and rater.model == ARETE
+    assert "24 GiB or less" in capsys.readouterr().err
+
+
+def test_auto_falls_back_to_self_when_the_worker_fits_beside_no_build(monkeypatch, tmp_path,
+                                                                       capsys):
+    """Arete-27B 5 bpw on 32 GB fits alone and beside neither clef build."""
+    five = "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-5bpw"
+    r = _run_review(monkeypatch, tmp_path, ["--model", five], vram_gib=31.86,
+                    weights=21_277_885_240)
+    assert r.rc == 0, r.raised
+    assert r.events == REVIEW_EVENTS
+    assert r.raters[0].model == five
+    err = capsys.readouterr().err
+    assert "does not fit beside clef-flash" in err and "4 bpw" in err and "2 bpw" in err
+
+
+def test_forced_clef_refuses_when_the_worker_fits_beside_no_build(monkeypatch, tmp_path,
+                                                                  capsys):
+    r = _run_review(monkeypatch, tmp_path,
+                    ["--model", "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-5bpw",
+                     "--switchyard-rater", "clef"], vram_gib=31.86, weights=21_277_885_240)
+    _refused(r, capsys, "--switchyard-rater clef", "SHORT by")
+
+
+def test_forced_clef_refuses_without_a_plan_for_two_servers(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, ["--switchyard-rater", "clef",
+                                            "--gpu-memory-utilization", "0.5"], vram_gib=95.6)
+    _refused(r, capsys, "--switchyard-rater clef", "--gpu-memory-utilization")
+
+
+@pytest.mark.parametrize("how", [["--switchyard-rater", "self"], "config"])
+def test_self_keeps_the_worker_as_the_rater_on_any_card(monkeypatch, tmp_path, how):
+    argv, cfg = (how, None) if how != "config" else ([], {"switchyard_rater": "self"})
+    r = _run_review(monkeypatch, tmp_path, argv, vram_gib=95.6, cfg=cfg)
+    assert r.rc == 0 and r.events == REVIEW_EVENTS and r.raters[0].model == ARETE
+
+
+def test_a_bad_rater_in_the_installed_config_is_refused(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, cfg={"switchyard_rater": "both"})
+    _refused(r, capsys, "switchyard_rater", "both")
+
+
+def test_judge_mode_never_starts_a_rater(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, JUDGE, vram_gib=95.6)
+    assert r.rc == 0 and r.events == ["start", "sw_start", "pi", "sw_stop", "stop"]
+    assert _built(r, CLEF4.repo) == []
+
+
+def test_the_rater_flag_is_review_mode_s_only(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, [*JUDGE, "--switchyard-rater", "clef"],
+                    vram_gib=95.6)
+    _refused(r, capsys, "--switchyard-rater", "review")
+
+
+def test_the_rater_flag_needs_switchyard(monkeypatch, tmp_path, capsys):
+    events, _, _, _ = _run_code(monkeypatch, tmp_path)
+    assert code.main(["--model", SMOL, "--switchyard-rater", "clef"]) == 2
+    assert events == [] and "--switchyard-rater" in capsys.readouterr().err
+
+
+def test_a_rater_that_cannot_rate_stops_both_servers(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, probe=(False, "HTTP 404: Not Found"))
+    assert r.rc == 2
+    assert r.events == ["rater_start", "start", "sw_start", "sw_stop", "stop", "rater_stop"]
+    err = capsys.readouterr().err
+    assert CLEF4.repo in err and "--switchyard-rater self" in err
+
+
+#: What `VllmSupervisor.start` raises when the private clef repo is out of reach.
+NO_ACCESS = RuntimeError("vLLM exited with status 1 before it was ready.\n"
+                         "huggingface_hub.errors.RepositoryNotFoundError: 401 Client Error")
+
+
+def test_auto_rates_with_the_worker_when_the_rater_does_not_start(monkeypatch, tmp_path,
+                                                                   capsys):
+    """A rater that never came up costs the session its rater, not the session. The worker
+    keeps the window it was planned beside the rater, and the note says how to get it back."""
+    r = _run_review(monkeypatch, tmp_path, vram_gib=31.86, rater_error=NO_ACCESS)
+    assert r.rc == 0, r.raised
+    assert r.events == ["rater_failed", *REVIEW_EVENTS]
+    used = r.proxies[0]["policy"].rater
+    assert used.base_url == "http://127.0.0.1:8000/v1" and used.model == ARETE
+    assert r.pi[0]["context_window"] == 16384
+    err = capsys.readouterr().err
+    assert "did not start" in err and "vLLM exited with status 1" in err
+    # The cause, from the log tail the error carries; measured on the box it was this 401.
+    assert "RepositoryNotFoundError: 401" in err
+    assert "vllm-rater.log" in err and "--switchyard-rater self" in err
+
+
+def test_forced_clef_stops_when_the_rater_does_not_start(monkeypatch, tmp_path, capsys):
+    r = _run_review(monkeypatch, tmp_path, ["--switchyard-rater", "clef"], vram_gib=95.6,
+                    rater_error=NO_ACCESS)
+    assert r.rc == 2, r.raised
+    assert r.events == ["rater_failed"], "the worker started for a session that cannot run"
+    err = capsys.readouterr().err
+    assert "--switchyard-rater clef" in err and "RepositoryNotFoundError" in err
+
+
+def test_a_crashing_pi_still_stops_the_rater_last(monkeypatch, tmp_path):
+    r = _run_review(monkeypatch, tmp_path, vram_gib=95.6, pi_exit=RuntimeError("pi fell over"))
+    assert isinstance(r.raised, RuntimeError)
+    assert r.events == RATER_EVENTS
+
+
+def test_the_banner_names_the_rater_and_what_it_reserves(monkeypatch, tmp_path, capsys):
+    _run_review(monkeypatch, tmp_path, vram_gib=31.86)
+    err = capsys.readouterr().err
+    assert CLEF4.repo in err and f"{CLEF4.reserved_bytes / GIB:.2f} GiB" in err
+    assert "vllm-rater.log" in err

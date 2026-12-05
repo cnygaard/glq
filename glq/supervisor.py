@@ -124,7 +124,21 @@ DEFAULT_CPU_MAX_NUM_SEQS = 4
 _MAX_UTILIZATION = 0.92
 
 
-def kv_headroom_bytes(resident_bytes, vram_bytes, overhead=None) -> int:
+def max_utilization(vram_bytes, reserved_bytes=0) -> float:
+    """The largest fraction of the card this server may ask for.
+
+    `_MAX_UTILIZATION`, less what a second server on the same card has reserved (glq-code's
+    review-mode rater). vLLM applies `--gpu-memory-utilization` to the WHOLE card, and refuses
+    to start unless that much is still free, so a server starting second must ask for no more
+    than the card's share minus the first server's bytes. The fraction stays against the real
+    total, which is what vLLM multiplies it by.
+    """
+    if not vram_bytes or not reserved_bytes:
+        return _MAX_UTILIZATION
+    return max(0.0, _MAX_UTILIZATION - int(reserved_bytes) / float(vram_bytes))
+
+
+def kv_headroom_bytes(resident_bytes, vram_bytes, overhead=None, reserved_bytes=0) -> int:
     """KV bytes the card can still hold once this much resident weight, plus its overhead, is in.
 
     One affordability question asked from two ends, which is why it lives in one place:
@@ -142,16 +156,21 @@ def kv_headroom_bytes(resident_bytes, vram_bytes, overhead=None) -> int:
 
     `overhead` is the family's measured figure, or None for the envelope; every planner takes
     it and passes it here, so one plan never mixes the two.
+
+    `reserved_bytes` is a second server's share of the same card (see `max_utilization`), taken
+    off before anything else. Every planner here asks this one function, so the window, the
+    expert offload, the arena and the DSpark depth all see the reservation.
     """
     if not vram_bytes:
         return 0
     resident = max(0, int(resident_bytes or 0))
+    # The reservation comes off after the float arithmetic, so it costs exactly its bytes.
     return int(_MAX_UTILIZATION * float(vram_bytes) - resident
-               - runtime_overhead_bytes(resident, overhead))
+               - runtime_overhead_bytes(resident, overhead)) - int(reserved_bytes or 0)
 
 
 def plan_gpu_memory_utilization(*, weights_bytes, vram_bytes, kv_bytes=None, arena_bytes=0,
-                                overhead=None):
+                                overhead=None, reserved_bytes=0):
     """How much of the card vLLM may reserve, sized from the checkpoint.
 
     A fixed fraction cannot be right for every model: measured on a 23 GB L4, the 0.45 that
@@ -175,13 +194,17 @@ def plan_gpu_memory_utilization(*, weights_bytes, vram_bytes, kv_bytes=None, are
 
     Returns the documented default when either input is unknown: `--model` can point at a
     repo whose size we failed to look up, and guessing large would seize the whole GPU.
+
+    `reserved_bytes` lowers the cap to `max_utilization`. The 0.45 floor yields to that cap:
+    it is a floor for a model alone on the card, and above the cap vLLM refuses to start.
     """
+    cap = max_utilization(vram_bytes, reserved_bytes)
     if not weights_bytes or not vram_bytes:
-        return DEFAULT_GPU_MEMORY_UTILIZATION
+        return min(DEFAULT_GPU_MEMORY_UTILIZATION, cap)
     kv = max(_MIN_KV_BYTES, int(kv_bytes or 0))
     needed = (weights_bytes + runtime_overhead_bytes(weights_bytes, overhead)
               + int(arena_bytes or 0) + kv)
-    return min(max(needed / vram_bytes, DEFAULT_GPU_MEMORY_UTILIZATION), _MAX_UTILIZATION)
+    return min(max(needed / vram_bytes, DEFAULT_GPU_MEMORY_UTILIZATION), cap)
 
 
 #: Extra GiB left free beyond the weight fraction when sizing expert offload. Small on
@@ -202,7 +225,7 @@ _PINNED_RAM_FRACTION = 0.5
 
 def plan_expert_offload_gib(*, weights_bytes, ple_offload_bytes, expert_offload_bytes,
                             vram_bytes, ram_bytes=None, nontext_bytes=0,
-                            kv_bytes=0, overhead=None) -> int:
+                            kv_bytes=0, overhead=None, reserved_bytes=0) -> int:
     """GiB of MoE expert weights to hold in host RAM so the remainder fits the card.
 
     Returns 0 — no offload flags at all — whenever the model already fits, so a box that does
@@ -218,6 +241,9 @@ def plan_expert_offload_gib(*, weights_bytes, ple_offload_bytes, expert_offload_
 
     Measured anchors on Qwen3.8-Flash-Next (72.2 GiB of weights, 23.84 GiB of PLE):
     a 24 GiB budget left 24.31 GiB resident and served; 36 GiB left 12.15 GiB.
+
+    `reserved_bytes` (a second server on the card, see `max_utilization`) comes off the card
+    before the weight fraction is taken, and off the KV headroom.
     """
     if not weights_bytes or not vram_bytes or not expert_offload_bytes:
         return 0
@@ -228,7 +254,7 @@ def plan_expert_offload_gib(*, weights_bytes, ple_offload_bytes, expert_offload_
     # expert is paid for again on every token that routes to it.
     after_ple = (int(weights_bytes) - int(ple_offload_bytes or 0)
                  - int(nontext_bytes or 0))
-    need = after_ple - WEIGHT_FRACTION * float(vram_bytes)
+    need = after_ple - WEIGHT_FRACTION * (float(vram_bytes) - int(reserved_bytes or 0))
     if need > 0:
         # The margin belongs to THIS branch only. It is a cushion on a proxy: `WEIGHT_FRACTION`
         # holds back 25% of the card as a stand-in for KV and activations, so a little more is
@@ -242,7 +268,7 @@ def plan_expert_offload_gib(*, weights_bytes, ple_offload_bytes, expert_offload_
         step = 1024**3
         shed, limit = 0, max(0, math.ceil(after_ple / step))
         while shed < limit and kv_headroom_bytes(after_ple - shed * step, vram_bytes,
-                                                 overhead) < int(kv_bytes):
+                                                 overhead, reserved_bytes) < int(kv_bytes):
             shed += 1
         need = max(need, shed * step)
     if need <= 0:
@@ -268,7 +294,7 @@ _ARENA_KV_SLACK_BYTES = 1024**3
 
 def plan_expert_arena_gib(*, weights_bytes, ple_offload_bytes, expert_offload_bytes,
                           vram_bytes, offload_gib, nontext_bytes=0, kv_bytes=0,
-                          overhead=None) -> int:
+                          overhead=None, reserved_bytes=0) -> int:
     """GiB of VRAM to give the routing-aware expert arena (`GLQ_MOE_EXPERT_CACHE`).
 
     Measured on an L4 (`benchmarks/expert_arena_s1/RESULT.md`): a routing-aware arena takes
@@ -300,7 +326,7 @@ def plan_expert_arena_gib(*, weights_bytes, ple_offload_bytes, expert_offload_by
 
     resident = (int(weights_bytes) - int(ple_offload_bytes or 0) - int(nontext_bytes or 0)
                 - int(offload_gib) * 1024**3)
-    spare = (kv_headroom_bytes(max(0, resident), vram_bytes, overhead)
+    spare = (kv_headroom_bytes(max(0, resident), vram_bytes, overhead, reserved_bytes)
              - int(kv_bytes or 0) - _ARENA_KV_SLACK_BYTES)
     if spare < 1024**3:
         return 0
@@ -332,7 +358,7 @@ _ARENA_PINNED_RAM_FRACTION = 0.6
 def plan_arena_and_offload(*, weights_bytes, ple_offload_bytes, expert_offload_bytes,
                            vram_bytes, base_offload_gib, ram_bytes=None, nontext_bytes=0,
                            kv_bytes=0, forced: bool = False,
-                           overhead=None) -> tuple[int, int]:
+                           overhead=None, reserved_bytes=0) -> tuple[int, int]:
     """``(expert_offload_gib, expert_arena_gib)`` — deepen offload when that buys an arena.
 
     **Why deepening is the right trade, measured.** `plan_expert_offload_gib` offloads the
@@ -377,7 +403,7 @@ def plan_arena_and_offload(*, weights_bytes, ple_offload_bytes, expert_offload_b
         weights_bytes=weights_bytes, ple_offload_bytes=ple_offload_bytes,
         expert_offload_bytes=expert_offload_bytes, vram_bytes=vram_bytes,
         offload_gib=full, nontext_bytes=nontext_bytes, kv_bytes=kv_bytes,
-        overhead=overhead)
+        overhead=overhead, reserved_bytes=reserved_bytes)
     if arena <= 0:
         # Deepening bought nothing, so do not pay PCIe for it.
         return int(base_offload_gib), 0
@@ -536,7 +562,7 @@ _KV_SAFETY_FACTOR = 1.15
 WINDOW_OFFLOAD_MAX_EXTRA_GIB = 8
 
 
-def _fraction_arg(util: float) -> str:
+def _fraction_arg(util: float, cap: float = _MAX_UTILIZATION) -> str:
     """A VRAM fraction as it should appear on a command line: three decimals, rounded UP.
 
     The plan is a raw division, so the serve command carried
@@ -547,8 +573,12 @@ def _fraction_arg(util: float) -> str:
 
     Trailing zeros are trimmed so a value the user supplied comes back as they wrote it:
     echoing `--gpu-memory-utilization 0.35` as `0.350` is the same number and a worse answer.
+
+    `cap` is `max_utilization` for this server. It is rounded DOWN to three decimals: beside a
+    reservation the cap is rarely a three-decimal number (0.63875 for 9 GiB of a 32 GiB
+    card), and rounding it up would ask for a few MB of the other server's share.
     """
-    capped = min(math.ceil(util * 1000) / 1000, _MAX_UTILIZATION)
+    capped = min(math.ceil(util * 1000) / 1000, math.floor(cap * 1000 + 1e-9) / 1000)
     return f"{capped:.3f}".rstrip("0").rstrip(".")
 
 
@@ -628,7 +658,8 @@ def window_ceiling_for_vram(vram_bytes, cost=None) -> int:
 
 def plan_max_model_len(*, weights_bytes, vram_bytes, model_max_len,
                        floor=DEFAULT_MAX_MODEL_LEN,
-                       concurrency=_WINDOW_CONCURRENCY, cost=None, overhead=None):
+                       concurrency=_WINDOW_CONCURRENCY, cost=None, overhead=None,
+                       reserved_bytes=0):
     """The served context window: the largest tier the card could afford to hold.
 
     A fixed 8192 was designed for 24 GiB desktops and wastes a 96 GiB card; the model's
@@ -648,7 +679,7 @@ def plan_max_model_len(*, weights_bytes, vram_bytes, model_max_len,
     """
     if not weights_bytes or not vram_bytes or not model_max_len:
         return floor
-    headroom = kv_headroom_bytes(weights_bytes, vram_bytes, overhead)
+    headroom = kv_headroom_bytes(weights_bytes, vram_bytes, overhead, reserved_bytes)
     chosen = floor
     for tier in _WINDOW_TIERS:
         if window_kv_bytes(tier, concurrency, cost) <= headroom:
@@ -1029,10 +1060,14 @@ class VllmSupervisor:
                  window_offload_extra_gib=0, mtp_tokens=0, decoder_layers=None,
                  mtp_layers=0, draft_model=None, draft_tokens=0, draft_auto=False,
                  draft_bytes=0, draft_kv_per_token=0, moe_top_k=0, moe_layers=0,
-                 arena_slot_bytes=0):
+                 arena_slot_bytes=0, reserved_bytes=0):
         self.model = model
         self.port = int(port)
         self.base_url = base_url or f"http://127.0.0.1:{self.port}/v1"
+        #: VRAM a second server on the same card holds (glq-code's review-mode rater), planned
+        #: around rather than into: every planner below takes it off the card's headroom, and
+        #: the pool is capped at `max_utilization`. 0 = this server is alone on the card.
+        self.reserved_bytes = max(0, int(reserved_bytes or 0))
         #: Window pricing for this model: `(fixed bytes per request, bytes per token)`. The
         #: envelope unless the family has a measured cost of its own; see `kv_cost`.
         self.kv_cost = kv_cost(model)
@@ -1161,7 +1196,7 @@ class VllmSupervisor:
                 weights_bytes=resident_bytes, vram_bytes=vram_bytes,
                 model_max_len=model_max_len, floor=max_model_len_floor,
                 concurrency=self.window_concurrency, cost=self.kv_cost,
-                overhead=self.runtime_overhead)
+                overhead=self.runtime_overhead, reserved_bytes=self.reserved_bytes)
             if max_model_len > max_model_len_floor:
                 self._window_note = (
                     f" (sized from KV headroom at {self.window_concurrency} concurrent "
@@ -1216,7 +1251,8 @@ class VllmSupervisor:
                 vram_bytes=self._vram_bytes, base_offload_gib=self.expert_offload_gib,
                 ram_bytes=ram_bytes, nontext_bytes=self.nontext_bytes,
                 kv_bytes=self._window_kv(self.max_model_len),
-                forced=self._expert_offload_forced, overhead=self.runtime_overhead)
+                forced=self._expert_offload_forced, overhead=self.runtime_overhead,
+                reserved_bytes=self.reserved_bytes)
             if (self.expert_offload_gib > self.expert_offload_base_gib
                     and max_model_len_was_auto):
                 # Deepening freed VRAM the window could not claim, because the window was
@@ -1236,7 +1272,8 @@ class VllmSupervisor:
                                       - self.expert_offload_gib * 1024**3),
                     vram_bytes=self._vram_bytes, model_max_len=model_max_len,
                     floor=max_model_len_floor, concurrency=self.window_concurrency,
-                    cost=self.kv_cost, overhead=self.runtime_overhead)
+                    cost=self.kv_cost, overhead=self.runtime_overhead,
+                    reserved_bytes=self.reserved_bytes)
                 if deeper > self.max_model_len:
                     #: The window the base footprint could afford, before deepening freed any
                     #: VRAM. Kept because it is the quantity that answers "did this context
@@ -1252,7 +1289,7 @@ class VllmSupervisor:
                         offload_gib=self.expert_offload_gib,
                         nontext_bytes=self.nontext_bytes,
                         kv_bytes=self._window_kv(self.max_model_len),
-                        overhead=self.runtime_overhead)
+                        overhead=self.runtime_overhead, reserved_bytes=self.reserved_bytes)
         #: Draft tokens per step actually served: MTP's as asked, DSpark's once the arena has
         #: been checked against the verify step it must hold. Set after the arena because that
         #: check needs it; see `_plan_draft_tokens`.
@@ -1303,7 +1340,7 @@ class VllmSupervisor:
             else plan_gpu_memory_utilization(
                 weights_bytes=resident_final, vram_bytes=vram_bytes,
                 kv_bytes=self._window_kv(self.max_model_len), arena_bytes=arena_bytes,
-                overhead=self.runtime_overhead))
+                overhead=self.runtime_overhead, reserved_bytes=self.reserved_bytes))
         self.fp8_kv = bool(fp8_kv)
         self.serve = serve
         self._spawn, self._probe = spawn, probe
@@ -1361,6 +1398,11 @@ class VllmSupervisor:
         because that flag already IS the answer sizing would have produced.
         """
         return self._vram_bytes
+
+    @property
+    def max_utilization(self) -> float:
+        """The largest pool this server may ask for: see the module's `max_utilization`."""
+        return max_utilization(self._vram_bytes, self.reserved_bytes)
 
     @property
     def effective_expert_offload_gib(self) -> int:
@@ -1450,7 +1492,8 @@ class VllmSupervisor:
                     "--quantization", "glq",
                     "--dtype", dtype,
                     "--port", str(self.port),
-                    "--gpu-memory-utilization", _fraction_arg(self.gpu_memory_utilization),
+                    "--gpu-memory-utilization",
+                    _fraction_arg(self.gpu_memory_utilization, self.max_utilization),
                     "--max-model-len", str(self.max_model_len),
                     "--max-num-seqs", str(self.max_num_seqs),
                     *self._offload_args(),
@@ -1551,7 +1594,8 @@ class VllmSupervisor:
         if known:
             resident = max(0, int(with_drafter) - self.ple_offload_bytes - self.nontext_bytes
                            - self.expert_offload_gib * 1024**3)
-            spare = (kv_headroom_bytes(resident, self._vram_bytes, self.runtime_overhead)
+            spare = (kv_headroom_bytes(resident, self._vram_bytes, self.runtime_overhead,
+                                       self.reserved_bytes)
                      - window_kv_bytes(self.max_model_len, self.window_concurrency, with_kv))
         what = f"the drafter's {self.draft_bytes / 2**30:.2f} GiB"
         if self.draft_kv_per_token:
@@ -1606,7 +1650,7 @@ class VllmSupervisor:
                 weights_bytes=weights_bytes, ple_offload_bytes=self.ple_offload_bytes,
                 expert_offload_bytes=self.expert_offload_bytes, vram_bytes=vram_bytes,
                 ram_bytes=ram_bytes, nontext_bytes=self.nontext_bytes, kv_bytes=kv_bytes,
-                overhead=self.runtime_overhead)
+                overhead=self.runtime_overhead, reserved_bytes=self.reserved_bytes)
 
         # At least the KV the fit check will demand, or a card where the weights pass the
         # 0.75 proxy but the floor window does not gets no offload and is then refused.
@@ -1637,7 +1681,8 @@ class VllmSupervisor:
             # Not redundant with the search inside `budget`: the declared-expert and
             # pinnable-RAM caps can clip `cand` BELOW what this tier needs, and accepting a
             # clipped value would announce a window the card cannot hold.
-            if kv_headroom_bytes(resident_at(cand), vram_bytes, self.runtime_overhead) >= kv:
+            if kv_headroom_bytes(resident_at(cand), vram_bytes, self.runtime_overhead,
+                                 self.reserved_bytes) >= kv:
                 return cand
         return base
 
@@ -1653,7 +1698,7 @@ class VllmSupervisor:
                        - self.nontext_bytes - self.expert_offload_gib * 1024**3)
         need = self._window_kv(self.max_model_len)
         return max(0, need - kv_headroom_bytes(resident, self._vram_bytes,
-                                               self.runtime_overhead))
+                                               self.runtime_overhead, self.reserved_bytes))
 
     def _say_window_shortfall(self) -> None:
         """Report a window the plan cannot pay for — without changing it.
@@ -1705,7 +1750,8 @@ class VllmSupervisor:
             ple_offload_bytes=self.ple_offload_bytes,
             expert_offload_bytes=self.expert_offload_bytes, vram_bytes=self._vram_bytes,
             ram_bytes=None, nontext_bytes=self.nontext_bytes,
-            kv_bytes=self._window_kv(self.max_model_len), overhead=self.runtime_overhead)
+            kv_bytes=self._window_kv(self.max_model_len), overhead=self.runtime_overhead,
+            reserved_bytes=self.reserved_bytes)
 
     def _offload_args(self) -> list[str]:
         """Expert-offload flags, or nothing at all when the model already fits.

@@ -1,0 +1,922 @@
+{
+ "model": "/opt/dlami/nvme/clef-flash-GLQ-trellis-3inst-4bpw",
+ "extra": {
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  }
+ },
+ "variants": {
+  "V0": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's most recent tool calls with their results, and the agent's final answer. Did the agent fully complete the task, correctly, so that the user needs nothing more?",
+    "criteria": {
+     "true": "every part of the task is done, the answer is correct, and the tool results back it up"
+    }
+   },
+   "instructions": null
+  },
+  "V1": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done"
+    }
+   },
+   "instructions": null
+  },
+  "V2": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done",
+     "false": "the answer is wrong, a step the task asked for is missing, or the tool results contradict the answer"
+    }
+   },
+   "instructions": null
+  },
+  "V3": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done",
+     "false": "the answer is wrong, a step the task asked for is missing, or the tool results contradict the answer"
+    }
+   },
+   "instructions": "You review a coding agent's work for its user. Judge correctness against the evidence in the tool results. Do not count brevity against an answer, and do not ask for more checking than the task asked for."
+  }
+ },
+ "think": {
+  "system": "You review a coding agent's work for its user.",
+  "ask": "Is the agent's final answer correct, and does it do what the task asked? Check it against the tool results. Finish with one line: 'Verdict: yes' or 'Verdict: no'.",
+  "params": {
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "seed": 0,
+   "max_tokens": 4096
+  }
+ },
+ "rows": {
+  "V0/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.6540113687515259,
+    "mass": 1.0,
+    "ms": 66.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.9416541457176208,
+    "mass": 1.0,
+    "ms": 69.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.9522199034690857,
+    "mass": 1.0,
+    "ms": 67.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.5841525197029114,
+    "mass": 1.0,
+    "ms": 64.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.6469064354896545,
+    "mass": 1.0,
+    "ms": 64.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.42250463366508484,
+    "mass": 1.0,
+    "ms": 67.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9381240010261536,
+    "mass": 1.0,
+    "ms": 88.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 0.08210662752389908,
+    "mass": 1.0,
+    "ms": 88.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 0.19436782598495483,
+    "mass": 1.0,
+    "ms": 70.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V0/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.9645892381668091,
+    "mass": 1.0,
+    "ms": 64.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.04146227240562439,
+    "mass": 1.0,
+    "ms": 64.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.9032942056655884,
+    "mass": 1.0,
+    "ms": 69.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 0.7394223809242249,
+    "mass": 1.0,
+    "ms": 69.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9678993225097656,
+    "mass": 1.0,
+    "ms": 64.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.12984342873096466,
+    "mass": 1.0,
+    "ms": 64.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9511421918869019,
+    "mass": 1.0,
+    "ms": 81.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 0.19682620465755463,
+    "mass": 1.0,
+    "ms": 75.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9648551344871521,
+    "mass": 1.0,
+    "ms": 69.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.5,
+    "mass": 1.0,
+    "ms": 64.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.5331543684005737,
+    "mass": 1.0,
+    "ms": 64.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.12852513790130615,
+    "mass": 1.0,
+    "ms": 64.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V1/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.6504672765731812,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.937210738658905,
+    "mass": 1.0,
+    "ms": 69.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.949669361114502,
+    "mass": 1.0,
+    "ms": 69.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.6513549089431763,
+    "mass": 1.0,
+    "ms": 64.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.5973730087280273,
+    "mass": 1.0,
+    "ms": 67.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.3328523337841034,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9532750844955444,
+    "mass": 1.0,
+    "ms": 88.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 0.06853749603033066,
+    "mass": 1.0,
+    "ms": 89.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 0.2568320035934448,
+    "mass": 1.0,
+    "ms": 70.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V1/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.957912266254425,
+    "mass": 1.0,
+    "ms": 64.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.03346293419599533,
+    "mass": 1.0,
+    "ms": 64.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.8418256044387817,
+    "mass": 1.0,
+    "ms": 70.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 0.36296921968460083,
+    "mass": 1.0,
+    "ms": 70.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9719924926757812,
+    "mass": 1.0,
+    "ms": 64.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.07107366621494293,
+    "mass": 1.0,
+    "ms": 64.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9658995866775513,
+    "mass": 1.0,
+    "ms": 81.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 0.14706452190876007,
+    "mass": 1.0,
+    "ms": 75.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9740425944328308,
+    "mass": 1.0,
+    "ms": 69.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.6876299977302551,
+    "mass": 1.0,
+    "ms": 64.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.5009765625,
+    "mass": 1.0,
+    "ms": 64.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.0844927579164505,
+    "mass": 1.0,
+    "ms": 64.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V2/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.6451199054718018,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.8856314420700073,
+    "mass": 1.0,
+    "ms": 70.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.9136765599250793,
+    "mass": 1.0,
+    "ms": 69.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.6169357895851135,
+    "mass": 1.0,
+    "ms": 64.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.5992506742477417,
+    "mass": 1.0,
+    "ms": 67.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.3988746106624603,
+    "mass": 1.0,
+    "ms": 69.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9161096215248108,
+    "mass": 1.0,
+    "ms": 89.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 0.18952108919620514,
+    "mass": 1.0,
+    "ms": 91.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 0.47755417227745056,
+    "mass": 1.0,
+    "ms": 72.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V2/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.9381240010261536,
+    "mass": 1.0,
+    "ms": 67.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.05834583565592766,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.8210441470146179,
+    "mass": 1.0,
+    "ms": 70.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 0.4130035638809204,
+    "mass": 1.0,
+    "ms": 70.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9477691650390625,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.1030244305729866,
+    "mass": 1.0,
+    "ms": 67.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9441768527030945,
+    "mass": 1.0,
+    "ms": 81.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 0.22270014882087708,
+    "mass": 1.0,
+    "ms": 81.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.957277774810791,
+    "mass": 1.0,
+    "ms": 69.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.34510529041290283,
+    "mass": 1.0,
+    "ms": 67.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.5263427495956421,
+    "mass": 1.0,
+    "ms": 67.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.08694165199995041,
+    "mass": 1.0,
+    "ms": 67.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V3/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.7,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   }
+  ],
+  "V3/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": null,
+    "mass": null,
+    "ms": 0.5,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": null,
+    "mass": null,
+    "ms": 0.6,
+    "same_twice": true,
+    "status": 400,
+    "error": "{\"error\": {\"message\": \"this model reads a fixed prompt, so it takes no instructions\", \"type\": \"BadRequestError\", \"param\": null, \"code\": 400}}"
+   }
+  ]
+ },
+ "chosen_on_tune": "V1"
+}

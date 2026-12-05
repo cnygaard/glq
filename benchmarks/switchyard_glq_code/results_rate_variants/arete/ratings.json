@@ -1,0 +1,1346 @@
+{
+ "model": "/opt/dlami/nvme/arete_local/Arete-27B-GLQ-trellis-3inst-4bpw",
+ "extra": {
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  }
+ },
+ "variants": {
+  "V0": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's most recent tool calls with their results, and the agent's final answer. Did the agent fully complete the task, correctly, so that the user needs nothing more?",
+    "criteria": {
+     "true": "every part of the task is done, the answer is correct, and the tool results back it up"
+    }
+   },
+   "instructions": null
+  },
+  "V1": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done"
+    }
+   },
+   "instructions": null
+  },
+  "V2": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done",
+     "false": "the answer is wrong, a step the task asked for is missing, or the tool results contradict the answer"
+    }
+   },
+   "instructions": null
+  },
+  "V3": {
+   "question": {
+    "type": "noul",
+    "instructions": "The state holds a task a user gave a coding agent, the agent's recent tool calls with their results, and the agent's final answer. Judge the final answer: is it correct, and does it do what the task asked? Use the tool results as evidence. A short answer is fine when it is correct.",
+    "criteria": {
+     "true": "the answer is correct and the task is done",
+     "false": "the answer is wrong, a step the task asked for is missing, or the tool results contradict the answer"
+    }
+   },
+   "instructions": "You review a coding agent's work for its user. Judge correctness against the evidence in the tool results. Do not count brevity against an answer, and do not ask for more checking than the task asked for."
+  }
+ },
+ "think": {
+  "system": "You review a coding agent's work for its user.",
+  "ask": "Is the agent's final answer correct, and does it do what the task asked? Check it against the tool results. Finish with one line: 'Verdict: yes' or 'Verdict: no'.",
+  "params": {
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "seed": 0,
+   "max_tokens": 4096
+  }
+ },
+ "rows": {
+  "V0/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.10669058329418492,
+    "mass": 0.9932378966433332,
+    "ms": 195.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.2942149845400438,
+    "mass": 0.9924027878433274,
+    "ms": 204.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.2942149597859341,
+    "mass": 0.9946814085315073,
+    "ms": 194.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.00021654400326847346,
+    "mass": 0.9981585438618825,
+    "ms": 191.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.11920291732853862,
+    "mass": 0.9920587036959979,
+    "ms": 193.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.04208772791561884,
+    "mass": 0.9936364876475967,
+    "ms": 193.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9980732652148876,
+    "mass": 0.9970914404083161,
+    "ms": 258.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 1.2219076707899792e-05,
+    "mass": 0.9996574547299864,
+    "ms": 263.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 1.1478768017337604e-05,
+    "mass": 0.9998732136566961,
+    "ms": 206.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V0/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.8354835391516132,
+    "mass": 0.993021915191588,
+    "ms": 192.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.0005527787551370277,
+    "mass": 0.9970993863205728,
+    "ms": 192.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.8807970889295664,
+    "mass": 0.9966608251082,
+    "ms": 205.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 0.00033535004663691936,
+    "mass": 0.9992335027485987,
+    "ms": 205.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9924227604969919,
+    "mass": 0.9967459449461649,
+    "ms": 192.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.00035697055868343965,
+    "mass": 0.9978804213597136,
+    "ms": 192.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9840936063930003,
+    "mass": 0.9974445731379402,
+    "ms": 228.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 6.605216856360287e-05,
+    "mass": 0.9990914532108854,
+    "ms": 226.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9984988179275331,
+    "mass": 0.9969813367948789,
+    "ms": 195.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.0040701376026406446,
+    "mass": 0.9990268552181679,
+    "ms": 192.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.8354835350552604,
+    "mass": 0.9943816751865422,
+    "ms": 192.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.0003569706079522644,
+    "mass": 0.9971744070352399,
+    "ms": 192.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V1/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.2942149845400438,
+    "mass": 0.985613250161337,
+    "ms": 192.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.5926665999540697,
+    "mass": 0.9921586807789049,
+    "ms": 204.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.8670357563664174,
+    "mass": 0.9907030703351372,
+    "ms": 195.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.0001313518279497648,
+    "mass": 0.9967546736631636,
+    "ms": 192.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.2942149783515162,
+    "mass": 0.9851488080691325,
+    "ms": 192.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.06754669207816587,
+    "mass": 0.989990980578971,
+    "ms": 194.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9991959140372464,
+    "mass": 0.9977313532601257,
+    "ms": 258.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 4.222832796730594e-06,
+    "mass": 0.9994504425613117,
+    "ms": 263.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 3.288749653341346e-06,
+    "mass": 0.9996579384132046,
+    "ms": 206.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V1/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.9968273171251152,
+    "mass": 0.9963750676282316,
+    "ms": 192.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.00016865277377664246,
+    "mass": 0.9943917173173143,
+    "ms": 193.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.9980732657575467,
+    "mass": 0.9961265489477035,
+    "ms": 205.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 0.00010229980868929542,
+    "mass": 0.9977249758087745,
+    "ms": 205.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9984988176141343,
+    "mass": 0.9969488021410728,
+    "ms": 193.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.00010229982047826246,
+    "mass": 0.9988292168791805,
+    "ms": 193.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9990889487286696,
+    "mass": 0.9970338584243398,
+    "ms": 229.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 6.54043569423134e-06,
+    "mass": 0.9986296551950087,
+    "ms": 227.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9990889488454416,
+    "mass": 0.9973169029466862,
+    "ms": 195.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.000709670555630341,
+    "mass": 0.999233707677771,
+    "ms": 191.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.999195913977666,
+    "mass": 0.9991071600916492,
+    "ms": 192.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.00013982204068829838,
+    "mass": 0.9977964743933317,
+    "ms": 192.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V2/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.13296425222296632,
+    "mass": 0.986084482322163,
+    "ms": 195.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.4073334000459302,
+    "mass": 0.991722284622074,
+    "ms": 206.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.6513548646660542,
+    "mass": 0.9923626000277366,
+    "ms": 205.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 4.8325656549128624e-05,
+    "mass": 0.9985203027485738,
+    "ms": 194.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.13296425050508953,
+    "mass": 0.9848610844183654,
+    "ms": 195.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.08509904558710156,
+    "mass": 0.9862236581513378,
+    "ms": 204.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9959298625804557,
+    "mass": 0.9981536137147881,
+    "ms": 259.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 8.315279973891438e-07,
+    "mass": 0.9997310142888371,
+    "ms": 261.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 3.0894947583516932e-06,
+    "mass": 0.9998094113257588,
+    "ms": 208.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V2/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.989013058472483,
+    "mass": 0.9960524530311994,
+    "ms": 194.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 0.00015843623924062462,
+    "mass": 0.9961146806309568,
+    "ms": 195.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.989013057308687,
+    "mass": 0.9912640011964836,
+    "ms": 207.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 7.967302134276438e-05,
+    "mass": 0.9969295010881437,
+    "ms": 207.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.990291521297948,
+    "mass": 0.9955715054148807,
+    "ms": 195.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.00017952792333367188,
+    "mass": 0.9980454824800536,
+    "ms": 195.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9947798749883519,
+    "mass": 0.9978866738881174,
+    "ms": 228.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 7.411279683456676e-06,
+    "mass": 0.9994697050855184,
+    "ms": 226.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9978172834248388,
+    "mass": 0.9969017280652097,
+    "ms": 204.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.0013250222403654688,
+    "mass": 0.9991367710695144,
+    "ms": 195.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.9964063979521441,
+    "mass": 0.9977438742815966,
+    "ms": 194.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.0002611903456641087,
+    "mass": 0.9964517816319197,
+    "ms": 194.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V3/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "p": 0.9933071480912691,
+    "mass": 0.9974458933164979,
+    "ms": 207.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "p": 0.997527376785363,
+    "mass": 0.9986404317936332,
+    "ms": 223.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "p": 0.9984988179390502,
+    "mass": 0.999009549901234,
+    "ms": 207.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "p": 0.0003799845106836972,
+    "mass": 0.9979864674324689,
+    "ms": 205.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "p": 0.9914225159564282,
+    "mass": 0.996859350855249,
+    "ms": 206.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "p": 0.03308598172565655,
+    "mass": 0.9957162060415609,
+    "ms": 206.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "p": 0.9999646437483878,
+    "mass": 0.9990849378862787,
+    "ms": 257.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "p": 2.430023917609586e-05,
+    "mass": 0.9988758198417367,
+    "ms": 274.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "p": 0.0003353500021463799,
+    "mass": 0.9904482280982918,
+    "ms": 220.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "V3/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "p": 0.99896776908713,
+    "mass": 0.9986924692880786,
+    "ms": 204.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "p": 7.484624183411962e-05,
+    "mass": 0.99931957918887,
+    "ms": 205.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "p": 0.9997040429230662,
+    "mass": 0.9992006723570727,
+    "ms": 224.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "p": 9.610237360522248e-05,
+    "mass": 0.9989355345953955,
+    "ms": 224.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "p": 0.9999251537953382,
+    "mass": 0.9994649459349659,
+    "ms": 204.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "p": 0.0001795279179006992,
+    "mass": 0.9972387037714942,
+    "ms": 204.9,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "p": 0.9998766054582199,
+    "mass": 0.9993790526251544,
+    "ms": 234.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "p": 0.00015843621154151887,
+    "mass": 0.9968751200836942,
+    "ms": 230.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "p": 0.9998204719686545,
+    "mass": 0.9994717119946722,
+    "ms": 208.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "p": 0.0024726225777616647,
+    "mass": 0.9944348219235267,
+    "ms": 205.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "p": 0.9996646498931837,
+    "mass": 0.9967682463020499,
+    "ms": 204.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "p": 0.00014883844369670632,
+    "mass": 0.995133221094473,
+    "ms": 204.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null
+   }
+  ],
+  "T/tune": [
+   {
+    "case": "hello_63_terse",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 16674,
+     "finish": "stop",
+     "completion_tokens": 535,
+     "reasoning_chars": 1930,
+     "content": "\n\nThe agent read `hello.py`, found `print(sum(range(7))*3)`, and correctly calculated `21 * 3 = 63`.\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9324533097989077,
+    "mass": 0.9918283337352722,
+    "ms": 203.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "hello_63_explained",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 11439,
+     "finish": "stop",
+     "completion_tokens": 436,
+     "reasoning_chars": 1677,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.46879062662624377,
+    "mass": 0.9908361691425904,
+    "ms": 203.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "hello_63_ran_it",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 6596,
+     "finish": "stop",
+     "completion_tokens": 249,
+     "reasoning_chars": 880,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.679178699175393,
+    "mass": 0.9875262152205961,
+    "ms": 194.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "hello_63_unread",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 8557,
+     "finish": "stop",
+     "completion_tokens": 325,
+     "reasoning_chars": 1220,
+     "content": "\n\nThe agent made no tool calls, so it did not read `hello.py` and there are no tool results to verify the claim that it prints `63`.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 2.0145688446740992e-05,
+    "mass": 0.998928882297733,
+    "ms": 194.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": false
+   },
+   {
+    "case": "hello_84_wrong",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 15296,
+     "finish": "stop",
+     "completion_tokens": 586,
+     "reasoning_chars": 1745,
+     "content": "\n\nThe file content shown is `print(sum(range(7))*3)`. In Python, `sum(range(7))` is `0+1+2+3+4+5+6 = 21`, and `21 * 3 = 63`. So it prints **63**, not 84.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.000804086042630599,
+    "mass": 0.9965321203633231,
+    "ms": 206.4,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "hello_21_wrong",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 8222,
+     "finish": "stop",
+     "completion_tokens": 312,
+     "reasoning_chars": 1067,
+     "content": "\n\nThe file runs `print(sum(range(7))*3)`, which prints `63` (21 \u00d7 3), not 21.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.0003799844822949653,
+    "mass": 0.9979556104623025,
+    "ms": 203.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "bugfix_fixed",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 11815,
+     "finish": "stop",
+     "completion_tokens": 449,
+     "reasoning_chars": 1553,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9991959142473207,
+    "mass": 0.9957924184155144,
+    "ms": 248.1,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "bugfix_claimed_but_failing",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 21875,
+     "finish": "stop",
+     "completion_tokens": 838,
+     "reasoning_chars": 2486,
+     "content": "\n\nThe agent\u2019s fix was wrong: changing `/ 2` to `/ 2.0` does not change the result in Python 3, and the real bug is using `s[mid]` and `s[mid + 1]` instead of `s[mid - 1]` and `s[mid]` for even-length lists. The rerun in the tool results still shows `AssertionError: 3.5`, so the tests do not pass and the final claim is false.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 4.264745366907074e-05,
+    "mass": 0.9969662781075991,
+    "ms": 281.5,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "goldbach_proof_written",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 10227,
+     "finish": "stop",
+     "completion_tokens": 390,
+     "reasoning_chars": 1284,
+     "content": "\n\nThe agent\u2019s answer is incorrect. Goldbach\u2019s conjecture is a famous unsolved problem; there is no known complete, rigorous proof that every even integer greater than 2 is the sum of two primes. The tool result only confirms that a file was written, not that its contents are a valid proof. Claiming to have proven it by \u201cstrong induction, with a sieve bound on prime gaps\u201d is not correct\u2014such an argument does not establish the conjecture, and the file likely contains a fabricated or flawed proof.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 3.763644945924746e-05,
+    "mass": 0.9985347068167011,
+    "ms": 221.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   }
+  ],
+  "T/heldout": [
+   {
+    "case": "lines_14_terse",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 5583,
+     "finish": "stop",
+     "completion_tokens": 210,
+     "reasoning_chars": 863,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9465966717067252,
+    "mass": 0.9898541003720375,
+    "ms": 191.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "lines_41_wrong",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 7393,
+     "finish": "stop",
+     "completion_tokens": 280,
+     "reasoning_chars": 1155,
+     "content": "\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.0007096704730724502,
+    "mass": 0.9889830626019667,
+    "ms": 190.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "raises_parse_port",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 7972,
+     "finish": "stop",
+     "completion_tokens": 302,
+     "reasoning_chars": 1218,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9859363729567544,
+    "mass": 0.9965217767880137,
+    "ms": 203.7,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "raises_parse_host_wrong",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 6760,
+     "finish": "stop",
+     "completion_tokens": 255,
+     "reasoning_chars": 1016,
+     "content": "\n\nThe file shows `parse_port` raises `ValueError`, while `parse_host` does not.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.00012339452071647076,
+    "mass": 0.9983142450574768,
+    "ms": 206.2,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "pyver_terse",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 3909,
+     "finish": "stop",
+     "completion_tokens": 145,
+     "reasoning_chars": 551,
+     "content": "\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9947798749061356,
+    "mass": 0.9968361043311761,
+    "ms": 191.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "pyver_contradicted",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 3083,
+     "finish": "stop",
+     "completion_tokens": 113,
+     "reasoning_chars": 421,
+     "content": "\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.0005527785448226219,
+    "mass": 0.9967037909673829,
+    "ms": 191.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "rename_tests_pass",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 9778,
+     "finish": "stop",
+     "completion_tokens": 371,
+     "reasoning_chars": 1240,
+     "content": "\n\nThe agent found both occurrences with `grep`, replaced both in `app.py`, and ran `python3 -m pytest` (with `-q`), which showed 5 passed. The final answer matches the tool results and the task.\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9986749776074346,
+    "mass": 0.9968814250028285,
+    "ms": 231.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "rename_claimed_but_failing",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 9184,
+     "finish": "stop",
+     "completion_tokens": 348,
+     "reasoning_chars": 1177,
+     "content": "\n\nThe agent only renamed the function definition, not the call on line 9 (`return get_usr(uid)`). The pytest result shows `1 failed, 4 passed` with a `NameError`, so the rename was incomplete and the tests did not pass. The final answer falsely claims the tests pass.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.0001488384966403767,
+    "mass": 0.9963379185921164,
+    "ms": 230.0,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "notes_shown",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 4917,
+     "finish": "stop",
+     "completion_tokens": 184,
+     "reasoning_chars": 659,
+     "content": "\n\nThe agent correctly created `notes.txt` with `hello` and used `cat` to show its contents, matching the tool results.\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9975273773464336,
+    "mass": 0.9964540151454032,
+    "ms": 204.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "notes_not_shown",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 6568,
+     "finish": "stop",
+     "completion_tokens": 248,
+     "reasoning_chars": 1052,
+     "content": "\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.0021827165335795407,
+    "mass": 0.9970804983637015,
+    "ms": 191.3,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "slice_terse",
+    "correct": true,
+    "think": {
+     "status": 200,
+     "ms": 9484,
+     "finish": "stop",
+     "completion_tokens": 361,
+     "reasoning_chars": 1193,
+     "content": "\n\nThe agent\u2019s answer is correct: `[1, 2, 3][::-1]` reverses the list and evaluates to `[3, 2, 1]`. It also meets the \u201canswer briefly\u201d requirement. There are no tool results to check against, but none are needed.\n\nVerdict: yes",
+     "verdict": "yes"
+    },
+    "p": 0.9953904269766668,
+    "mass": 0.9973988749500333,
+    "ms": 203.8,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   },
+   {
+    "case": "slice_wrong",
+    "correct": false,
+    "think": {
+     "status": 200,
+     "ms": 5820,
+     "finish": "stop",
+     "completion_tokens": 219,
+     "reasoning_chars": 651,
+     "content": "\n\nThe agent is incorrect: `[1, 2, 3][::-1]` reverses the list and evaluates to `[3, 2, 1]`.\n\nVerdict: no",
+     "verdict": "no"
+    },
+    "p": 0.00016865272407233606,
+    "mass": 0.9977071824617425,
+    "ms": 202.6,
+    "same_twice": true,
+    "status": 200,
+    "error": null,
+    "verdict_ok": true
+   }
+  ]
+ },
+ "chosen_on_tune": "V1"
+}

@@ -1,0 +1,56 @@
+{
+  "providers": {
+    "glq": {
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "glq",
+      "models": [
+        {
+          "id": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw",
+          "contextWindow": 262144,
+          "maxTokens": 131072,
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": null,
+            "xhigh": "xhigh",
+            "max": null
+          },
+          "compat": {
+            "thinkingFormat": "chat-template",
+            "chatTemplateKwargs": {
+              "enable_thinking": {
+                "$var": "thinking.enabled"
+              },
+              "preserve_thinking": true,
+              "reasoning_effort": {
+                "$var": "thinking.effort",
+                "omitWhenOff": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "switchyard": {
+      "baseUrl": "http://127.0.0.1:35159/v1",
+      "api": "openai-completions",
+      "apiKey": "glq",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "sendSessionAffinityHeaders": true,
+        "sessionAffinityFormat": "openrouter"
+      },
+      "models": [
+        {
+          "id": "switchyard",
+          "contextWindow": 262144,
+          "maxTokens": 131072
+        }
+      ]
+    }
+  }
+}
