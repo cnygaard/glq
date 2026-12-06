@@ -52,7 +52,9 @@ def _nvidia_smi(query: str) -> list[str]:
 
 
 def _driver_version() -> str | None:
-    rows = _nvidia_smi("driver_version")
+    """The driver version. Driver 620 deprecates the `driver_version` query field in favour
+    of `kmd_version`, which older drivers reject (exit 2, so `[]` here)."""
+    rows = _nvidia_smi("kmd_version") or _nvidia_smi("driver_version")
     return rows[0] if rows else None
 
 

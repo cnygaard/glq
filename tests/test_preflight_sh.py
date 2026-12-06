@@ -67,13 +67,61 @@ def _python_shims(tmp_path, pythons):
     return shim
 
 
-def _preflight(distro, tmp_path, extra=(), gcc_version=None, trap_awk=False, pythons=None):
+#: `nvidia-smi` as two driver generations print it, captured from real machines. Driver 620
+#: renamed the header's `Driver Version` to `KMD Version` and `CUDA Version` to `CUDA UMD
+#: Version`, and marks the `driver_version` query field deprecated in favour of `kmd_version`
+#: (RTX PRO 6000, 620.70.10, 2026-12-06). The older one is a 615 driver's header.
+NVIDIA_SMI = {
+    "620": {
+        "header": ("Sun Dec  6 11:46:46 2026       \n"
+                   "+-----------------------------------------------------------------------------------------+\n"
+                   "| NVIDIA-SMI 620.70.10              KMD Version: 620.70.10     CUDA UMD Version: 13.5     |\n"
+                   "+-----------------------------------------+------------------------+----------------------+\n"),
+        "kmd_version": "NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887 MiB, 620.70.10",
+        "driver_version": "NVIDIA RTX PRO 6000 Blackwell Server Edition, 97887 MiB, 620.70.10",
+    },
+    "615": {
+        "header": ("+-----------------------------------------------------------------------------------------+\n"
+                   "| NVIDIA-SMI 580.178.04             Driver Version: 615.71.09      CUDA Version: 13.4     |\n"
+                   "+-----------------------------------------+------------------------+----------------------+\n"),
+        "kmd_version": None,       # unknown before 620: the query fails
+        "driver_version": "NVIDIA GeForce RTX 3080, 20480 MiB, 615.71.09",
+    },
+}
+
+
+def _nvidia_smi_shim(tmp_path, driver):
+    """A PATH `nvidia-smi` answering as `driver` does, logging each call's arguments. An
+    unknown query field behaves as the real tool does: a message and exit status 2."""
+    d = NVIDIA_SMI[driver]
+    shim = tmp_path / f"shim-nvidia-smi-{driver}"
+    shim.mkdir(exist_ok=True)
+    (shim / "header.txt").write_text(d["header"])
+    kmd = (f'echo "{d["kmd_version"]}"; exit 0' if d["kmd_version"] else
+           'echo \'Field "kmd_version" is not a valid field to query.\'; echo; exit 2')
+    (shim / "nvidia-smi").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{shim}/calls.log"\n'
+        'case "$*" in\n'
+        f'  *--query-gpu=name,memory.total,kmd_version*) {kmd} ;;\n'
+        f'  *--query-gpu=name,memory.total,driver_version*) echo "{d["driver_version"]}"; exit 0 ;;\n'
+        f'  *--query-gpu=name*) echo "{d["driver_version"].split(",")[0]}"; exit 0 ;;\n'
+        f'  "") cat "{shim}/header.txt"; exit 0 ;;\n'
+        "esac\nexit 0\n")
+    (shim / "nvidia-smi").chmod(0o755)
+    return shim
+
+
+def _preflight(distro, tmp_path, extra=(), gcc_version=None, trap_awk=False, pythons=None,
+               nvidia_smi=None):
     osr = tmp_path / f"os-release-{distro}"
     osr.write_text(OS_RELEASE[distro])
     env = {**os.environ, "GLQ_OS_RELEASE": str(osr),
            "GLQ_HOME": str(tmp_path / "glqhome")}
     if pythons is not None:
         env["PATH"] = f"{_python_shims(tmp_path, pythons)}:{env['PATH']}"
+    if nvidia_smi is not None:
+        env["PATH"] = f"{_nvidia_smi_shim(tmp_path, nvidia_smi)}:{env['PATH']}"
     if gcc_version is not None:
         # A PATH shim rather than an env override: the check reads `gcc -dumpversion`, and
         # faking the answer at that seam tests the real detection instead of a test-only
@@ -162,6 +210,39 @@ def test_it_reports_gpu_state(tmp_path):
     user guessing whether the fast path is available."""
     out = _out(_preflight("ubuntu", tmp_path)).lower()
     assert "gpu" in out or "nvidia" in out or "cuda" in out
+
+
+def _line(out, label):
+    return next((ln for ln in out.splitlines() if ln.strip().startswith(label)), None)
+
+
+@pytest.mark.parametrize("driver,cuda", [("620", "13.5"), ("615", "13.4")])
+def test_the_cuda_version_is_read_from_either_header(driver, cuda, tmp_path):
+    """Driver 620 prints `CUDA UMD Version: 13.5` where older drivers print `CUDA Version:
+    13.4`. Matching only the old spelling left the line empty on every 620 machine: all 12
+    images of the 0.8.40 distro matrix printed a bare `cuda:`."""
+    out = _out(_preflight("ubuntu", tmp_path, nvidia_smi=driver))
+    line = _line(out, "cuda:")
+    assert line is not None, out
+    assert line.split() == ["cuda:", cuda], line
+
+
+def test_the_gpu_line_reads_kmd_version_on_driver_620(tmp_path):
+    """620 marks the `driver_version` query field deprecated in favour of `kmd_version`."""
+    out = _out(_preflight("ubuntu", tmp_path, nvidia_smi="620"))
+    assert _line(out, "gpu:").endswith("97887 MiB, 620.70.10"), out
+    calls = (tmp_path / "shim-nvidia-smi-620" / "calls.log").read_text()
+    assert "kmd_version" in calls
+    assert "driver_version" not in calls, "asked a 620 driver for the deprecated field"
+
+
+def test_the_gpu_line_falls_back_to_driver_version_before_620(tmp_path):
+    """Before 620 the tool knows no `kmd_version` and exits 2 with a message, which must not
+    end up as the GPU line."""
+    out = _out(_preflight("ubuntu", tmp_path, nvidia_smi="615"))
+    line = _line(out, "gpu:")
+    assert line.endswith("20480 MiB, 615.71.09"), out
+    assert "not a valid field" not in out
 
 
 def test_assume_no_gpu_alias_still_works(tmp_path):

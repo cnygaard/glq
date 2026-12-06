@@ -210,6 +210,30 @@ compat_gcc_hint() {
     esac
 }
 
+# Driver 620 renamed two things nvidia-smi reports. Its header prints `KMD Version` and
+# `CUDA UMD Version` where older drivers print `Driver Version` and `CUDA Version`, and its
+# `driver_version` query field is deprecated in favour of `kmd_version`, a field older drivers
+# do not know (they exit 2 with 'Field "kmd_version" is not a valid field to query.'). Matching
+# only the old header left the cuda line empty on every 620 machine (0.8.40 distro matrix,
+# 620.70.10, all 12 images).
+
+# "name, memory, driver version" of the first GPU.
+gpu_summary() {
+    local out
+    if out=$(nvidia-smi --query-gpu=name,memory.total,kmd_version --format=csv,noheader 2>/dev/null) \
+       && [ -n "$out" ]; then
+        printf '%s\n' "$out" | head -1
+    else
+        nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -1
+    fi
+}
+
+# The newest CUDA the driver supports, from the nvidia-smi header.
+driver_cuda_version() {
+    nvidia-smi 2>/dev/null \
+        | sed -n 's/.*CUDA \(UMD \)\{0,1\}Version: *\([0-9.]*\).*/\2/p' | head -1
+}
+
 # The minor version of Python 3 interpreter $1; fails if it does not run.
 py_minor() {
     "$1" -c 'import sys; print(sys.version_info[1] if sys.version_info[0] == 3 else -1)' 2>/dev/null
@@ -310,8 +334,8 @@ preflight() {
     # GPU. Absent is a warning, never a blocker: CPU dequantize-then-matmul is supported.
     if [ "$ASSUME_NO_GPU" -eq 0 ] && command -v nvidia-smi >/dev/null 2>&1 \
        && nvidia-smi --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
-        say "  gpu:     $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1)"
-        say "  cuda:    $(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9.]*\).*/\1/p' | head -1)"
+        say "  gpu:     $(gpu_summary)"
+        say "  cuda:    $(driver_cuda_version)"
     else
         warn "  gpu:     no NVIDIA GPU detected — GLQ will serve on CPU (vLLM CPU backend; expect single-digit tok/s)"
         case " $DISTRO_ID " in
