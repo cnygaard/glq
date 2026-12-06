@@ -35,6 +35,11 @@ import torch.nn as nn  # noqa: E402
 from glq.quantize_model import _MODEL_PROFILES, _collect_linears  # noqa: E402
 
 QWEN4EXP = "Qwen4ExpForConditionalGeneration"
+# Qwen4 MoE (`qwen4_moe`) is Qwen4Exp under a new name: transformers implements it as the
+# Qwen4Exp classes, and vLLM main serves it with its Qwen4Exp model, which builds these
+# matrices with `quant_config=None` too. So it takes Qwen4Exp's profile, skip set included.
+QWEN4MOE = "Qwen4MoeForConditionalGeneration"
+QWEN4EXP_FAMILY = (QWEN4EXP, QWEN4MOE)
 PROFILE = _MODEL_PROFILES[QWEN4EXP]
 
 
@@ -109,11 +114,21 @@ def test_a_namespace_entry_matches_beneath_itself():
     assert "o_proj" in kept
 
 
+@pytest.mark.parametrize("name", ["input_mix_weight_down", "input_mix_weight_up",
+                                  "block_inject_weight"])
+def test_qwen4_moe_leaves_them_bf16_too(name):
+    """Quantized, they would not load into vLLM's Qwen4Exp model under this name either."""
+    kept = _collect_linears(_Block(), _MODEL_PROFILES[QWEN4MOE])
+    assert f"attn_hyper_connection.{name}" not in kept
+    assert "o_proj" in kept
+
+
 def test_other_architectures_are_unaffected():
     """Profiles are per-architecture; adding these must not change anyone else's
-    checkpoint bytes."""
+    checkpoint bytes. The family is listed by name, so a new architecture that starts
+    skipping these matrices has to be added here on purpose."""
     for arch, profile in _MODEL_PROFILES.items():
-        if arch == QWEN4EXP:
+        if arch in QWEN4EXP_FAMILY:
             continue
         skip = profile.get("skip_linears") or ()
         assert not any("input_mix_weight" in s for s in skip)
