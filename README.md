@@ -736,7 +736,7 @@ that table can also be served from pinned host memory — see
 [PLE table in host memory](#ple-table-in-host-memory-qwen4exp-vllm--0300).
 A joint-schema model such as Cloudflare/clef-flash reads `lm_head` only as a row lookup,
 for its decision head, and never multiplies by it. For such a model `--embed-bpw N` and
-`--lm-head-bpw N` (trellis, 2–8, with `--streaming`; not yet released) code `embed_tokens`
+`--lm-head-bpw N` (trellis, 2–8, with `--streaming`; glq ≥ 0.8.40) code `embed_tokens`
 and `lm_head` as lookup tables, the same way the PLE table is coded. glq refuses both flags
 for a source without `joint_head_config.json`, because a generative model multiplies by
 `lm_head` for every token. On 16,384 real clef-flash rows per table, per-row trellis
