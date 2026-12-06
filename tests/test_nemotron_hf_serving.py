@@ -284,30 +284,28 @@ def test_the_replacement_still_no_ops_without_experts():
 # ---- the transformers window -------------------------------------------------------
 
 
-def test_the_tested_window_refuses_versions_that_moved_nemotron():
-    """5.20+ breaks coexistence with vLLM 0.32.0 (`transformers<5.20.0`), and **5.21.0**
-    specifically added a Nemotron tensor-parallel plan (#48780) and fixed two Nemotron
-    integration tests failing on `output_mismatch` (#48945) — so the module layout and the
-    numerics both moved. A model that loads with quietly wrong output is worse than one that
-    refuses, so this raises."""
+def test_the_tested_window_refuses_versions_nobody_validated():
+    """vLLM 0.34.0 caps transformers below 5.23.0, so nothing from 5.23.0 on was validated
+    here. A model that loads with quietly wrong output is worse than one that refuses, so
+    this raises, and the message names the version that was validated."""
     from glq.fused_experts import _require_tested_transformers
 
-    for bad in ("5.20.0", "5.20.2", "5.21.0"):
+    for bad in ("5.23.0", "5.24.1", "5.26.0"):
         with pytest.raises(RuntimeError) as exc:
             _require_tested_transformers(bad)
-        assert "5.19" in str(exc.value), str(exc.value)
+        assert "5.22.2" in str(exc.value), str(exc.value)
 
-    for ok in ("5.18.0", "5.19.0"):
+    for ok in ("5.18.0", "5.19.0", "5.22.2"):
         _require_tested_transformers(ok)
 
 
 def test_the_window_is_compared_numerically_not_lexically():
     """`"5.9.0" > "5.18.0"` as strings. A string comparison would refuse 5.9 and accept
-    5.21 — exactly backwards."""
+    5.100 — exactly backwards."""
     from glq.fused_experts import _require_tested_transformers
     with pytest.raises(RuntimeError):
-        _require_tested_transformers("5.21.0")
-    # 5.9 is below the omni floor but must be rejected as too OLD, not accepted as "< 5.20".
+        _require_tested_transformers("5.100.0")
+    # 5.9 is below the omni floor but must be rejected as too OLD, not accepted as "< 5.23".
     with pytest.raises(RuntimeError):
         _require_tested_transformers("5.9.0", omni=True)
 
