@@ -275,6 +275,17 @@ class GLQEmbeddingMethod(QuantizeMethodBase):
             return embeddings
         return embeddings.to(output_dtype)
 
+    def lookup_dtype(self, layer: nn.Module) -> torch.dtype:
+        """The dtype of the rows a pinned-host PLE lookup writes (vLLM >= 0.33.0).
+
+        ``Qwen4ExpPLEPinnedHostEmbedding.start_prefetch`` allocates its prefetch buffer with
+        ``self.embedding_method.lookup_dtype(self)`` before any lookup runs, and GLQ's
+        ``_lookup`` override copies ``embedding()``'s rows into it. Those rows are
+        ``glq_out_dtype``. vLLM's base answer, ``layer.weight.dtype``, would read GLQ's
+        one-element placeholder instead, which only agrees by construction.
+        """
+        return layer.glq_out_dtype
+
     @staticmethod
     def _prepare_uva_packed(layer: nn.Module) -> torch.device:
         """Build the GPU-addressable view of a host-resident table; return the COMPUTE device.

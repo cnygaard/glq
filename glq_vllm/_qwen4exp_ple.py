@@ -203,6 +203,14 @@ def _install_pinned_host() -> bool:
 
     The shim dispatches on the passed ``embedding_method``, so FP8 and unquantized PLE tables
     keep vLLM's own class byte-for-byte.
+
+    The shim has to be a **class**, and a subclass of vLLM's. vLLM main (0.35.0rc1.dev358)
+    follows the choice with ``issubclass(embedding_cls, Qwen4ExpPLEPinnedHostEmbedding)``,
+    where both names resolve to this module attribute; the earlier function shim stopped
+    Qwen4-35B-A3B there with ``TypeError: issubclass() arg 1 must be a class``. The dispatch
+    lives in the metaclass's ``__call__``, so calling the shim builds the chosen class through
+    its own ``__new__`` and ``__init__``, exactly once, and the shim itself is never
+    instantiated.
     """
     try:
         from vllm.models.qwen4_exp.nvidia import ngram_embedding
@@ -217,23 +225,28 @@ def _install_pinned_host() -> bool:
     original = current
     cache: dict[str, type] = {}
 
-    def _shim(*args, **kwargs):
-        method = kwargs.get("embedding_method")
-        if method is None:
-            # Positional form: `embedding_method` is keyword-only at vLLM's call site, but do
-            # not assume a future release keeps it that way.
-            method = next((a for a in args if hasattr(a, "embedding")), None)
-        from .embedding_method import GLQEmbeddingMethod
-        if isinstance(method, GLQEmbeddingMethod):
-            cls = cache.get("cls")
-            if cls is None:
-                cls = cache["cls"] = _glq_pinned_host_cls(original)
-            return cls(*args, **kwargs)
-        return original(*args, **kwargs)
+    class _Dispatch(type(original)):    # type: ignore[misc]  vLLM's metaclass is ABCMeta
+        def __call__(cls, *args, **kwargs):
+            method = kwargs.get("embedding_method")
+            if method is None:
+                # Positional form: `embedding_method` is keyword-only at vLLM's call site, but
+                # do not assume a future release keeps it that way.
+                method = next((a for a in args if hasattr(a, "embedding")), None)
+            from .embedding_method import GLQEmbeddingMethod
+            if isinstance(method, GLQEmbeddingMethod):
+                target = cache.get("cls")
+                if target is None:
+                    target = cache["cls"] = _glq_pinned_host_cls(original)
+                return target(*args, **kwargs)
+            return original(*args, **kwargs)
 
-    _shim._glq_shim = True
-    _shim._glq_original = original
-    ngram_embedding.Qwen4ExpPLEPinnedHostEmbedding = _shim
+    class GLQPinnedHostDispatch(original, metaclass=_Dispatch):  # type: ignore[misc, valid-type]
+        """Stands in for vLLM's pinned-host PLE class; never instantiated itself."""
+
+        _glq_shim = True
+        _glq_original = original
+
+    ngram_embedding.Qwen4ExpPLEPinnedHostEmbedding = GLQPinnedHostDispatch
     return True
 
 
