@@ -89,15 +89,18 @@ def _ensure_registered():
     if not _try_load_cuda_ext() or _ik._glq_cuda is None:
         # No CUDA extension — a CPU-platform install, or a failed build. The linear path
         # needs no torch.ops here (E8RHTLinear._trellis_linear_apply's CPU branch runs
-        # before any op lookup), but gemma-4 PLE embeddings call
-        # torch.ops.glq.embedding_dequant, whose real impl is pure torch — register that
-        # one op so PLE models serve on the CPU platform. The vllm import stays inside
-        # this branch and guarded: schema unit tests call this with neither a built
-        # extension nor an installed vllm, and must keep working.
+        # before any op lookup, and on CUDA it falls back to require_cuda_ext, which names
+        # the build failure), but gemma-4 PLE embeddings call
+        # torch.ops.glq.embedding_dequant unconditionally. Its real impl is pure torch, so
+        # register it on every platform: on CPU PLE models serve, and on a CUDA install
+        # whose build failed the first linear layer raises GLQ's own "extension is not
+        # available" error instead of an AttributeError for a missing op (0.8.40 distro
+        # matrix, gcc 16 source installs). The vllm import stays inside this branch and
+        # guarded: schema unit tests call this with neither a built extension nor an
+        # installed vllm, and must keep working.
         try:
             from vllm.platforms import current_platform
-            if current_platform.dispatch_key == "CPU":
-                _register_embedding_dequant(current_platform.dispatch_key)
+            _register_embedding_dequant(current_platform.dispatch_key)
         except ImportError:
             pass
         return
