@@ -199,6 +199,39 @@ def test_provenance_env_and_hardware_do_not_raise():
     assert isinstance(hw, HardwareMeta)                  # gpu fields may be None on CPU
 
 
+def _fake_nvidia_smi(monkeypatch, answers):
+    """`provenance._nvidia_smi` answering per field; an unknown field gives `[]`, which is
+    what the real helper returns when nvidia-smi exits 2 on it."""
+    asked = []
+
+    def fake(query):
+        asked.append(query)
+        return answers.get(query, [])
+    monkeypatch.setattr(provenance, "_nvidia_smi", fake)
+    return asked
+
+
+def test_provenance_reads_kmd_version_on_driver_620(monkeypatch):
+    """Driver 620 deprecates the `driver_version` query field in favour of `kmd_version`
+    (RTX PRO 6000, 620.70.10)."""
+    asked = _fake_nvidia_smi(monkeypatch, {"kmd_version": ["620.70.10"],
+                                           "driver_version": ["620.70.10"]})
+    assert provenance._driver_version() == "620.70.10"
+    assert "driver_version" not in asked
+
+
+def test_provenance_falls_back_to_driver_version_before_620(monkeypatch):
+    """Older drivers know only `driver_version`; records from them must still carry it."""
+    asked = _fake_nvidia_smi(monkeypatch, {"driver_version": ["615.71.09"]})
+    assert provenance._driver_version() == "615.71.09"
+    assert asked == ["kmd_version", "driver_version"]
+
+
+def test_provenance_driver_is_none_without_nvidia_smi(monkeypatch):
+    _fake_nvidia_smi(monkeypatch, {})
+    assert provenance._driver_version() is None
+
+
 def test_provenance_captures_glq_env(monkeypatch):
     """GLQ_* env vars change what was measured, so a record must carry them.
 
