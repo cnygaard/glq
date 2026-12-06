@@ -32,9 +32,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import threading
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from distro_harness import SU_WORKS  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PIP_CACHE = os.environ.get("GLQ_DISTRO_PIP_CACHE", "/opt/dlami/nvme/pipcache")
@@ -327,6 +332,8 @@ done
 # under bash, never sh. No `|| true`: a user we cannot create is a harness failure to report,
 # not one to continue past.
 id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+# ...and `su` must actually switch, not just exist (Azure Linux 4.0: no pam; see SU_WORKS).
+__SU_WORKS__
 chmod 0777 /pipcache /hf 2>/dev/null || true
 
 echo "===D install as non-root (core + vllm)"
@@ -525,6 +532,7 @@ __GLQ_CHAT_STAGE_END__
     script = script.replace(
         "__GLQ_SOURCE_FLAG__",
         "--glq-source /home/tester/src" if install_from == "source" else "")
+    script = script.replace("__SU_WORKS__", SU_WORKS)
     script = script.replace("__GLQ_CHAT_STAGE_END__", "fi")
     script = script.replace("__GPU_UTIL__", GPU_UTIL)
     script = script.replace("__READY_TIMEOUT__", READY_TIMEOUT)
