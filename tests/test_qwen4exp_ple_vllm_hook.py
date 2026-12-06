@@ -185,14 +185,25 @@ def test_a_table_absent_from_layer_bpw_is_left_alone():
 
 
 def test_a_non_glq_config_still_reaches_the_original():
-    """We wrap, we do not replace. A config we do not recognise must get vLLM's answer —
-    including, on 0.30.0, vLLM's own NotImplementedError rather than a GLQ method."""
+    """We wrap, we do not replace. A config we do not recognise must get vLLM's own answer,
+    whatever this vLLM's answer is. That answer changed under us: 0.30.0 raised
+    NotImplementedError, 0.34.0 logs "Falling back to unquantized PLE embedding" and returns
+    its unquantized method. So the wrapper is compared with the original it wraps, rather than
+    with one release's behaviour."""
     assert not isinstance(_call(None, VLLM_PREFIX), GLQEmbeddingMethod)
     if LEGACY:
         assert _call(object(), VLLM_PREFIX) is None
-    else:
-        with pytest.raises(NotImplementedError):
-            _call(object(), VLLM_PREFIX)
+        return
+    original = _save()._glq_original
+
+    def outcome(fn):
+        try:
+            return type(fn(object(), VLLM_PREFIX))
+        except Exception as exc:   # vLLM's refusal is an answer too
+            return type(exc)
+
+    assert outcome(_call) is outcome(original)
+    assert not issubclass(outcome(_call), GLQEmbeddingMethod)
 
 
 def test_a_shell_ple_is_routed_as_shell():
@@ -343,6 +354,54 @@ def test_glqs_pinned_class_overrides_only_the_lookup_seam():
     assert issubclass(cls, base)
     assert cls._lookup is not base._lookup
     assert "__init__" not in cls.__dict__
+
+
+@requires_pinned
+def test_the_shim_is_a_class_so_vllm_mains_issubclass_check_holds():
+    """vLLM main (0.35.0rc1.dev358, `nvidia/ngram_embedding.py:451`) picks the class and then
+    asks ``issubclass(embedding_cls, Qwen4ExpPLEPinnedHostEmbedding)`` -- both names resolve
+    to this module attribute, i.e. to the shim. A function shim stopped Qwen4-35B-A3B at
+    model construction with ``TypeError: issubclass() arg 1 must be a class``."""
+    shim = _NE_MOD.Qwen4ExpPLEPinnedHostEmbedding
+    original = shim._glq_original
+    assert isinstance(shim, type), f"shim is {type(shim).__name__}, not a class"
+    assert issubclass(shim, shim)
+    assert issubclass(shim, original)
+
+
+@requires_pinned
+def test_the_shim_builds_each_layer_once_and_as_vllms_class(monkeypatch):
+    """A class shim that returns another class's instance from ``__new__`` is where a double
+    ``__init__`` hides (Python re-runs it when the result is an instance of the shim). vLLM's
+    ``__init__`` allocates the pinned buffers, so twice would mean twice the host memory."""
+    built = []
+
+    class FakeBase:
+        def __init__(self, *a, **kw):
+            built.append(type(self).__name__)
+
+    monkeypatch.setattr(_NE_MOD, "Qwen4ExpPLEPinnedHostEmbedding", FakeBase)
+    _qwen4exp_ple._install_pinned_host()
+    shim = _NE_MOD.Qwen4ExpPLEPinnedHostEmbedding
+
+    glq_layer = shim(1, 2, embedding_method=_call(_glq_config(), VLLM_PREFIX))
+    other = shim(1, 2, embedding_method=object())
+    assert built == ["GLQQwen4ExpPLEPinnedHostEmbedding", "FakeBase"], built
+    assert isinstance(glq_layer, FakeBase) and isinstance(other, FakeBase)
+    assert type(other) is FakeBase, "a non-GLQ table must get vLLM's own class unchanged"
+
+
+def test_glqs_method_answers_vllms_lookup_dtype_seam():
+    """vLLM 0.33.0 onward sizes the pinned prefetch buffer with
+    ``self.embedding_method.lookup_dtype(self)`` in ``start_prefetch``, before any lookup runs.
+    The buffer receives what GLQ's ``embedding()`` returns, which is ``glq_out_dtype``. That
+    normally equals the placeholder ``weight``'s dtype; they differ here so the test shows the
+    answer follows the decoded rows."""
+    import torch
+    method = _call(_glq_config(), VLLM_PREFIX)
+    layer = type("L", (), {"glq_out_dtype": torch.bfloat16,
+                           "weight": torch.empty(1, dtype=torch.float16)})()
+    assert method.lookup_dtype(layer) == torch.bfloat16
 
 
 # ------------------------------------------- out-of-range PLE ids must not fault

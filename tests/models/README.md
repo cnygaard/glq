@@ -39,10 +39,13 @@ read programmatically and copied around.
 | `clef_flash.json` | [`Cloudflare/clef-flash`](https://huggingface.co/Cloudflare/clef-flash) | [apache-2.0](https://huggingface.co/Cloudflare/clef-flash/blob/main/LICENSE) |
 | `clef_flash_glq_4bpw.json` | [`Cloudflare/clef-flash`](https://huggingface.co/Cloudflare/clef-flash) | [apache-2.0](https://huggingface.co/Cloudflare/clef-flash/blob/main/LICENSE) |
 | `clef_flash_glq_2bpw.json` | [`Cloudflare/clef-flash`](https://huggingface.co/Cloudflare/clef-flash) | [apache-2.0](https://huggingface.co/Cloudflare/clef-flash/blob/main/LICENSE) |
+| `qwen4_35b_a3b.json` | [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) | [apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE) |
+| `qwen4_35b_a3b_glq_4bpw.json` | [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) | [apache-2.0](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE) |
 
-**The licences differ, and the Qwen one is not Apache 2.0.** It is a custom licence with its
-own notice requirement and a restriction on operating model-as-a-service businesses. Assuming
-"probably Apache" for a Qwen model would be wrong, which is why `record.py` *requires*
+**The licences differ, and the Qwen3.8-Flash-Next one is not Apache 2.0.** It is a custom
+licence with its own notice requirement and a restriction on operating model-as-a-service
+businesses. Qwen4-35B-A3B, from the same publisher, *is* apache-2.0, so the publisher does not
+settle it either way. Assuming "probably Apache" for a Qwen model would be wrong, which is why `record.py` *requires*
 `--base-model`, `--license` and `--license-url` instead of defaulting them, and why
 `test_model_shapes.py` asserts every manifest carries all three. A new manifest cannot be
 committed unattributed by accident.

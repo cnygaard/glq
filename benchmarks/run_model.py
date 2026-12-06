@@ -141,6 +141,52 @@ def resolve_capture_sizes(spec, batches):
     return sorted(s for s in sizes if 0 < s <= MOE_CAPTURE_CAP)
 
 
+def decode_query_len(speculative_config):
+    """Tokens per request in a decode step: 1, plus the draft tokens when speculating.
+
+    None when only vLLM can tell: a config that leaves ``num_speculative_tokens`` for vLLM to
+    read from the model, or a dynamic schedule (``num_speculative_tokens_per_batch_size``)
+    whose query length changes with the batch size.
+    """
+    if not speculative_config:
+        return 1
+    cfg = json.loads(speculative_config)
+    if cfg.get("num_speculative_tokens_per_batch_size"):
+        return None
+    n = cfg.get("num_speculative_tokens")
+    return None if n is None else 1 + int(n)
+
+
+def capture_sizes_config(caps, *, split_keys, max_num_seqs, query_len):
+    """The ``compilation_config`` entries that capture CUDA graphs at ``caps``.
+
+    vLLM 0.34.0 split ``cudagraph_capture_sizes`` into prefill token counts and decode request
+    counts, and warns when only the old key is set. When vLLM has the split keys
+    (``split_keys``), this hands it the split that vLLM would itself derive from the old key
+    (``VllmConfig._split_cudagraph_capture_sizes``): the sizes as prefill token counts, and as
+    decode request counts each size rounded up to whole requests of ``query_len`` tokens,
+    capped at ``max_num_seqs``, kept while that many tokens fits under the largest size. So
+    the captured graphs are unchanged. vLLM 0.33.0, and a ``query_len`` only vLLM can derive,
+    keep the old key.
+    """
+    if not split_keys or query_len is None:
+        return {"cudagraph_capture_sizes": caps}
+    top = max(caps)
+    decode = sorted({min(-(-s // query_len), max_num_seqs) for s in caps
+                     if -(-s // query_len) * query_len <= top})
+    return {"prefill_cudagraph_capture_token_sizes": list(caps),
+            "decode_cudagraph_capture_request_sizes": decode}
+
+
+def vllm_has_split_capture_sizes():
+    """Does the installed vLLM take prefill and decode capture sizes separately (>= 0.34.0)?"""
+    import dataclasses
+    from vllm.config import CompilationConfig
+    names = {f.name for f in dataclasses.fields(CompilationConfig)}
+    return {"prefill_cudagraph_capture_token_sizes",
+            "decode_cudagraph_capture_request_sizes"} <= names
+
+
 def parse_batches(spec):
     out = [int(x) for x in spec.split(",") if x.strip()]
     if not out or any(b <= 0 for b in out):
@@ -156,6 +202,17 @@ def needs_mm0(archs):
     <|video|> placeholders and still crashes.
     """
     return any("ConditionalGeneration" in a for a in archs)
+
+
+def tokenizer_kwargs(args):
+    """``tokenizer_mode`` for ``LLM()``, only when asked for.
+
+    Unset leaves vLLM's per-architecture default alone. vLLM main forces ``qwen4`` for
+    ``Qwen4MoeForConditionalGeneration``, whose renderer accepts only the checkpoint's own
+    remote-code tokenizer and refuses a Jinja chat template; a build carrying the compat
+    tokenizer needs ``hf`` for the ``llm.chat`` coherence sample to run at all.
+    """
+    return {"tokenizer_mode": args.tokenizer_mode} if args.tokenizer_mode else {}
 
 
 def local_architectures(model):
@@ -273,6 +330,7 @@ def run_vllm(args, failures):
               max_num_seqs=max(batches))
     if args.quant == "glq":
         kw["quantization"] = "glq"
+    kw.update(tokenizer_kwargs(args))
     # Weight offload. vLLM has TWO backends and `cpu_offload_gb` alone selects only one of
     # them (`create_offloader`: auto -> prefetch if offload_group_size > 0, else uva if
     # cpu_offload_gb > 0). They behave differently enough that a sweep has to name the backend:
@@ -301,7 +359,9 @@ def run_vllm(args, failures):
     if args.eager:
         kw["enforce_eager"] = True
     else:
-        kw["compilation_config"] = {"cudagraph_mode": "FULL", "cudagraph_capture_sizes": caps}
+        kw["compilation_config"] = {"cudagraph_mode": "FULL", **capture_sizes_config(
+            caps, split_keys=vllm_has_split_capture_sizes(), max_num_seqs=max(batches),
+            query_len=decode_query_len(args.speculative_config))}
     if args.mm0 or needs_mm0(archs):
         kw["limit_mm_per_prompt"] = {"image": 0, "video": 0, "audio": 0}
     if args.speculative_config:
@@ -701,6 +761,10 @@ def build_parser():
                          "it is a security issue, and for a GLQ model it also changes which "
                          "code path runs (remote NemotronH classes match none of GLQ's "
                          "fused-expert substitutions, which then silently no-op).")
+    ap.add_argument("--tokenizer-mode", dest="tokenizer_mode", default=None,
+                    help="vLLM tokenizer_mode, e.g. 'hf'. Default: vLLM's own choice. vLLM "
+                         "main forces 'qwen4' for Qwen4MoeForConditionalGeneration, which "
+                         "refuses the Jinja chat template of a compat-tokenizer build")
     ap.add_argument("--eager", action="store_true", help="skip CUDA graphs (eager numbers "
                                                          "do not generalize — see the skill)")
     ap.add_argument("--mm0", action="store_true",
