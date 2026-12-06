@@ -863,6 +863,25 @@ _MODEL_PROFILES = {
     },
 }
 
+# Qwen4 MoE (Qwen/Qwen4-35B-A3B, model_type `qwen4_moe`, transformers >= 5.26). transformers
+# implements it as the Qwen4Exp classes with no overridden layer, and vLLM main serves it with
+# its Qwen4Exp model, so it takes Qwen4Exp's profile: the same module paths, stacked experts,
+# indexer mask and skip set. Two things differ:
+#   ple_embed            the n-gram table is 128 shards of [1250028, 128] on layer index 1,
+#                        38.15 GiB, 36% of the checkpoint. 4 bpw rather than Qwen4Exp's 3: on
+#                        Flash-Next's real rows 3 bpw measured 17.5 dB against ~23.3 dB at 4.
+#   tokenizer_subfolder  the root tokenizer is `Qwen4Tokenizer` from the repo's own
+#                        tokenization_qwen4.py (tiktoken, remote code). `tokenizer-compat/`
+#                        holds a standard tokenizer.json with the same vocabulary.
+_MODEL_PROFILES['Qwen4MoeForConditionalGeneration'] = {
+    **_MODEL_PROFILES['Qwen4ExpForConditionalGeneration'],
+    'ple_embed': {
+        **_MODEL_PROFILES['Qwen4ExpForConditionalGeneration']['ple_embed'],
+        'bpw': 4,
+    },
+    'tokenizer_subfolder': 'tokenizer-compat',
+}
+
 _DEFAULT_PROFILE = {
     'layers_attr': None,   # use heuristic
     'embed_attr': None,    # use heuristic
@@ -877,6 +896,27 @@ def _detect_profile(config):
     """Detect model profile from config architecture."""
     arch = (config.architectures or [""])[0] if hasattr(config, 'architectures') else ""
     return _MODEL_PROFILES.get(arch, _DEFAULT_PROFILE)
+
+
+def _tokenizer_subfolder(profile, trust_remote_code):
+    """The repo subfolder to load the tokenizer from, or None for the root.
+
+    A profile names one when the root tokenizer needs the repo's own code; with
+    ``--trust-remote-code`` the root is used as before.
+    """
+    if trust_remote_code:
+        return None
+    return (profile or {}).get('tokenizer_subfolder')
+
+
+def _load_tokenizer(model_name, profile, trust_remote_code):
+    """The calibration tokenizer, from the subfolder the profile names (if any)."""
+    from transformers import AutoTokenizer
+    sub = _tokenizer_subfolder(profile, trust_remote_code)
+    if sub:
+        print(f"  tokenizer: {model_name}/{sub} (the root tokenizer needs the repo's own code)")
+    return AutoTokenizer.from_pretrained(
+        model_name, trust_remote_code=trust_remote_code, **({'subfolder': sub} if sub else {}))
 
 
 def _is_multimodal_text(arch, profile=None):
@@ -4292,7 +4332,7 @@ def quantize(
             model that reads lm_head row by row (its source has ``joint_head_config.json``,
             as Cloudflare/clef-flash does), and streaming only. See `lookup_table_specs`.
     """
-    from transformers import AutoTokenizer, AutoConfig, AutoModelForCausalLM
+    from transformers import AutoConfig, AutoModelForCausalLM
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -4374,8 +4414,7 @@ def quantize(
     if profile.get('forward_kwargs') == 'nemotron_h':
         cfg._attn_implementation = "eager"
 
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_name, trust_remote_code=trust_remote_code)
+    tokenizer = _load_tokenizer(model_name, profile, trust_remote_code)
 
     # ---- Load model or prepare streaming ----
     print(f"\nLoading model ...")
@@ -5836,7 +5875,8 @@ def quantize(
     src_tok_json = None
     try:
         from huggingface_hub import hf_hub_download
-        src_path = hf_hub_download(model_name, "tokenizer.json")
+        src_path = hf_hub_download(model_name, "tokenizer.json",
+                                   subfolder=_tokenizer_subfolder(profile, trust_remote_code))
         with open(src_path) as f:
             src_tok_json = json.load(f)
     except Exception:
