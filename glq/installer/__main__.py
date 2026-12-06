@@ -62,31 +62,35 @@ class Runner:
 #:
 #: 5.17.0 was the version measured on vLLM 0.29.0 / RTX PRO 6000: gemma-4 E2B/12B/26B-GLQ,
 #: Qwen3.5 and SmolLM3-GLQ all served, and gemma-4 E2B, Qwen3.5 and Qwen4Exp all quantized.
-#: 5.19.0 replaced it with the vLLM 0.32.0 pin below. That vLLM declares
-#: `transformers>=5.16.1,<5.20.0`, and Nemotron-3.5-Super-VL needs 5.18+ for its native
-#: `nemotron_h_omni` config: on 5.17.0 every Super-VL serve needed a 5.19.0 overlay, which is
-#: how it was measured (glq 0.8.33, vLLM 0.32.0, `benchmarks/supervl3_spec_24gb/`). 5.19.0 is
-#: also the version glq's NemotronH support is validated on (`fused_experts._TF_TESTED`). An
-#: exact pin rather than a floor: "resolve the newest" is the documented failure mode above,
-#: so this needs bumping deliberately, with the serving gate re-run, rather than drifting on
-#: its own. vLLM 0.33.0 declares `transformers>=5.16.1,<5.21.0`, so the pin stays inside it.
-GEMMA4_TRANSFORMERS = "transformers==5.19.0"
+#: 5.19.0 replaced it with the vLLM 0.32.0 pin (`transformers>=5.16.1,<5.20.0`), because
+#: Nemotron-3.5-Super-VL needs 5.18+ for its native `nemotron_h_omni` config: on 5.17.0 every
+#: Super-VL serve needed a 5.19.0 overlay, which is how it was measured (glq 0.8.33, vLLM
+#: 0.32.0, `benchmarks/supervl3_spec_24gb/`). 5.19.0 stayed through vLLM 0.33.0 (`<5.21.0`).
+#:
+#: 5.22.2 (2026-11-06) is the newest release inside vLLM 0.34.0's
+#: `transformers>=5.16.1,<5.23.0`. It is also the version glq's NemotronH support is
+#: validated on (`fused_experts._TF_TESTED`). An exact pin rather than a floor: "resolve the
+#: newest" is the documented failure mode above, so this needs bumping deliberately, with
+#: the serving gate re-run, rather than drifting on its own.
+GEMMA4_TRANSFORMERS = "transformers==5.22.2"
 
 #: Pinned exactly for the same reason. vLLM 0.33.0 (2026-11-02) raised its floor to
 #: `pillow>=13.0.0`, and every gradio from 6.31.0 back to 3.37 caps `pillow<13`. With a bare
 #: `vllm` beside `gradio` in one resolve, pip walked 215 gradio releases looking for one
 #: without the cap and settled on 3.36.1, which glq-chat cannot run. That held the pin at
-#: 0.32.0 until gradio 6.32.0 (2026-11-12), the first gradio 6 with `pillow<14`: a dry-run
-#: resolve on Python 3.12 of this pin, the transformers pin and GRADIO below gave 212
-#: packages with no backtracking (torch 2.14.0, cuda-toolkit 13.0.3, pillow 13.0.0,
-#: flashinfer-python 0.7.2.post1). glq 0.8.34's Super-VL DSpark results were measured on
-#: 0.32.0. Both declare `requires_python <3.15`, which install.sh enforces. The CPU path
-#: installs a GitHub-release wheel instead (`cpu_wheel.py`).
-VLLM = "vllm==0.33.0"
+#: 0.32.0 until gradio 6.32.0 (2026-11-12), the first gradio 6 with `pillow<14`.
+#:
+#: 0.34.0 (2026-11-16) keeps `pillow>=13.0.0` and `torch==2.14.0`, and moves to
+#: `flashinfer-python==0.7.3` and `transformers>=5.16.1,<5.23.0`; it still pulls
+#: `humming-kernels[cu13]==0.1.19` (see the toolchain repin below). glq 0.8.34's Super-VL
+#: DSpark results were measured on 0.32.0, and releases 0.8.35-0.8.40 shipped on 0.33.0.
+#: Both declare `requires_python <3.15`, which install.sh enforces. The CPU path installs a
+#: GitHub-release wheel instead (`cpu_wheel.py`).
+VLLM = "vllm==0.34.0"
 
 #: The `chat` extra's own spec in pyproject.toml. A bare `gradio` is what let pip settle on
 #: 3.36.1 above; with the floor, a conflict has to move vLLM or fail. 6.32.0 rather than 6:
-#: below it every gradio 6 caps pillow under vLLM 0.33.0's floor.
+#: below it every gradio 6 caps pillow under the `pillow>=13.0.0` floor vLLM 0.33.0 set.
 GRADIO = "gradio>=6.32.0"
 
 # Template constants live in glq.tooling — the single source both this installer and
@@ -192,11 +196,12 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         # kernels need it to match torch's CUDA. install.sh pins nvcc and the CCCL headers to
         # torch's `cuda-toolkit` before handing over, and then the vLLM install undoes it —
         # vLLM 0.32.0 requires `humming-kernels[cu13]` (0.33.0 still pulls humming-kernels,
-        # 0.1.19 in the 2026-11-12 resolve), which asks for `nvidia-cuda-nvcc` and
-        # `nvidia-cuda-cccl` with no version. Measured 2026-10-28: nvcc and CCCL 13.2.86
-        # beside torch's CUDA 13.0 runtime headers, which CCCL's `cuda_toolkit.h` refuses
-        # ("CUDA compiler and CUDA toolkit headers are incompatible") on any file that
-        # includes torch, so no kernel could build. The CPU path installs no toolchain.
+        # 0.1.19 in the 2026-11-12 resolve; 0.34.0 pins `humming-kernels[cu13]==0.1.19`),
+        # which asks for `nvidia-cuda-nvcc` and `nvidia-cuda-cccl` with no version.
+        # Measured 2026-10-28: nvcc and CCCL 13.2.86 beside torch's CUDA 13.0 runtime
+        # headers, which CCCL's `cuda_toolkit.h` refuses ("CUDA compiler and CUDA toolkit
+        # headers are incompatible") on any file that includes torch, so no kernel could
+        # build. The CPU path installs no toolchain.
         ver = (toolkit_version or _torch_cuda_toolkit_version)(venv)
         if ver:
             print(f"\n== re-pinning the CUDA build toolchain to torch's cuda-toolkit {ver}")

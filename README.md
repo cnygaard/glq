@@ -477,7 +477,7 @@ SmolLM2-360M trellis ladders at 3–6 bpw, the Gemma-4 12B/31B/E4B family across
 **3–8 bpw** (incl. `e8p` variants), and
 [Nemotron 3.5](https://huggingface.co/collections/xv0y5ncu/nemotron-35-glq-quantized-6ae27914915e479765fc3107)
 Lightning-30B-A3B at 3 and 4 bpw (needs glq ≥ 0.8.32) and Super-VL-120B-A12B at 3 and 4 bpw
-(needs glq ≥ 0.8.33 and transformers 5.19.0). Per-model **quality** (MMLU-Pro / AIME, paired vs bf16) and **throughput** are in
+(needs glq ≥ 0.8.33 and transformers ≥ 5.18; measured on 5.19.0). Per-model **quality** (MMLU-Pro / AIME, paired vs bf16) and **throughput** are in
 each model card and in [How GLQ compares](#how-glq-compares) and
 [Quality & footprint](#quality--footprint) below.
 

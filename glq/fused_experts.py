@@ -497,15 +497,22 @@ class E8RHTFusedExperts(nn.Module):
 #: cannot be built at all. The text-only `NemotronHForCausalLM` has been native far longer and
 #: does not inherit that floor.
 #:
-#: Ceiling: 5.20 was never validated here. vLLM 0.32.0 pinned `transformers<5.20.0`, so it
-#: could not be; 0.33.0 allows `<5.21.0`, but the installer still pins 5.19.0. And **5.21.0**
-#: moved Nemotron itself, adding a tensor-parallel plan (#48780) and fixing two Nemotron
-#: integration tests that were failing on `output_mismatch` (#48945). Both the module layout
-#: and the numerics changed there, which is the shape of problem that yields a model that
-#: loads and generates quietly wrong text.
+#: Ceiling: the installer pins 5.22.2, the newest release vLLM 0.34.0 accepts
+#: (`transformers<5.23.0`), and nothing at or above 5.23.0 was validated here. A model that
+#: loads and generates quietly wrong text is worse than one that refuses.
+#:
+#: Between 5.19.0 (validated through glq 0.8.40) and 5.22.2, read from the two wheels:
+#: 5.21.0 gave the NemotronH config a tensor-parallel and an expert-parallel plan (#48780),
+#: used only by a distributed load; the Mamba mixer's gated RMSNorm moved from zamba2 into
+#: the model file with the same arithmetic; the Mamba cache is read through
+#: `get_conv_state` / `get_recurrent_state`; logits slicing moved to `slice_logits_to_keep`.
+#: The experts and the module paths `_replace_nemotron_h_experts` swaps are unchanged.
+#: `nemotron_h_omni`'s config now builds its sub-configs through `SubConfigSpec` and no longer
+#: copies `_attn_implementation` into its text config by hand; the base `PreTrainedConfig`
+#: setter for it passes the value to every sub-config.
 _TF_OMNI_FLOOR = "5.18.0"
-_TF_CEILING = "5.20.0"
-_TF_TESTED = "5.19.0"
+_TF_CEILING = "5.23.0"
+_TF_TESTED = "5.22.2"
 
 
 def _require_tested_transformers(version: str | None = None, *, omni: bool = False) -> None:
@@ -524,10 +531,10 @@ def _require_tested_transformers(version: str | None = None, *, omni: bool = Fal
     if v >= Version(_TF_CEILING):
         raise RuntimeError(
             f"transformers {version} is outside the window GLQ's NemotronH support was "
-            f"validated on (tested: {_TF_TESTED}; nothing at or above {_TF_CEILING} was), "
-            f"and 5.21.0 changed Nemotron itself — a tensor-parallel plan (#48780) and a fix "
-            f"for two integration tests failing on output_mismatch (#48945), so both the "
-            f"module layout and the numerics moved. Pin transformers=={_TF_TESTED}.")
+            f"validated on (tested: {_TF_TESTED}; nothing at or above {_TF_CEILING} was). "
+            f"A newer transformers can change the NemotronH module layout or its numerics, "
+            f"which loads fine and generates quietly wrong text. "
+            f"Pin transformers=={_TF_TESTED}.")
     if omni and v < Version(_TF_OMNI_FLOOR):
         raise RuntimeError(
             f"transformers {version} has no native `nemotron_h_omni`: the NemotronH Omni "
