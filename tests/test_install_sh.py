@@ -41,12 +41,17 @@ def _run_clean(args, tmp_path, env=None):
     """`_run` with no pip settings from the machine running the tests: no `PIP_*`
     variables, no `GLQ_USE_UV`, an empty HOME, and every pip config file off. A mirror set
     up for pip on a developer's machine would otherwise decide which front end the
-    installer picks."""
+    installer picks.
+
+    XDG_CONFIG_HOME is pinned to the empty HOME's `.config`: pip reads the user's
+    pip.conf from `$XDG_CONFIG_HOME/pip`, so a runner that sets it (GitHub's does) would
+    otherwise hide a pip.conf a test writes under HOME."""
     e = {k: v for k, v in os.environ.items()
          if not k.startswith("PIP_") and k != "GLQ_USE_UV"}
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     e.update({"HOME": str(home), "GLQ_HOME": str(tmp_path / "h"), "SHELL": "/bin/bash",
+              "XDG_CONFIG_HOME": str(home / ".config"),
               "XDG_CONFIG_DIRS": str(tmp_path / "xdg"), "PIP_CONFIG_FILE": os.devnull})
     e.update(env or {})
     return subprocess.run(["bash", INSTALL_SH, *args], capture_output=True, text=True,
