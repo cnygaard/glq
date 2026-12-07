@@ -604,3 +604,218 @@ def test_a_failed_build_is_reported_not_raised(monkeypatch, tmp_path, capsys):
     _switchyard_commands(monkeypatch, tmp_path, cargo_home=True, cargo_rc=101)
     out = capsys.readouterr().out
     assert "linker" in out and SY.CARGO_INSTALL in out, out
+
+
+# ---- uv: when install.sh put it in the venv, it does the installs ---------------------------
+#
+# Everything above runs against a venv path that does not exist, so it has no uv and every
+# command is pip's: those tests are also the guard that the pip commands did not drift. The
+# rules for the uv form live in tests/test_installer_pipcmd.py; these check the call sites.
+
+def _uv_venv(monkeypatch, tmp_path) -> Path:
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    for exe in ("python", "pip", "uv", "vllm"):
+        (venv / "bin" / exe).write_text("#!/bin/sh\n")
+        (venv / "bin" / exe).chmod(0o755)
+    monkeypatch.delenv("GLQ_USE_UV", raising=False)
+    for var in [v for v in os.environ if v.startswith("PIP_")]:
+        monkeypatch.delenv(var)
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    return venv
+
+
+def _uv_commands(monkeypatch, tmp_path, components, device="cuda", kernels_plan=None):
+    venv = _uv_venv(monkeypatch, tmp_path)
+    seen = []
+    M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
+                             venv, components, device=device,
+                             toolkit_version=lambda v: TOOLKIT,
+                             kernels_plan=kernels_plan or (lambda v: None))
+    return venv, seen
+
+
+#: What `vllm download-kernels --dry-run` prints, cut to its two install lines (the full
+#: capture is in tests/test_installer_pipcmd.py).
+KERNEL_PLAN = (
+    "Command: /v/bin/python -m pip install --upgrade --no-deps --index-url "
+    "https://flashinfer.ai/whl flashinfer-cubin==0.7.3\n"
+    "Command: /v/bin/python -m pip install --upgrade --index-url "
+    "https://flashinfer.ai/whl/cu130 flashinfer-jit-cache==0.7.3+cu130\n")
+
+
+def _is_kernel_wheel(cmd):
+    return any(a.startswith("flashinfer-") for a in cmd)
+
+
+def test_with_uv_in_the_venv_every_install_goes_through_it(monkeypatch, tmp_path):
+    venv, seen = _uv_commands(monkeypatch, tmp_path,
+                              ("core", "vllm", "chat", "quantize", "bench"))
+    installs = [c for c in seen if not _is_download_kernels(c)]
+    assert len(installs) == 4, seen          # serving + chat, quantize, bench, the re-pin
+    for cmd in installs:
+        assert cmd[:6] == [str(venv / "bin" / "uv"), "pip", "install", "--python",
+                           str(venv / "bin" / "python"), "--compile-bytecode"], cmd
+
+
+def test_with_uv_only_the_named_packages_may_move(monkeypatch, tmp_path):
+    _, seen = _uv_commands(monkeypatch, tmp_path, ("core", "vllm", "chat"))
+    serving = next(c for c in seen if any(a.startswith("vllm==") for a in c))
+    assert "--upgrade" not in serving, serving
+    named = [serving[i + 1] for i, a in enumerate(serving) if a == "--upgrade-package"]
+    assert named == ["vllm", "transformers", "gradio", "openai"], serving
+
+
+def test_with_uv_the_extras_still_carry_no_upgrade_of_any_kind(monkeypatch, tmp_path):
+    """The same reason as the pip form: the spec names glq, and letting it move would replace
+    a --glq-source install with the PyPI release."""
+    _, seen = _uv_commands(monkeypatch, tmp_path, ("core", "quantize", "bench"))
+    for extra in ("glq[quantize]", "glq[bench]"):
+        cmd = next(c for c in seen if extra in c)
+        assert "--upgrade" not in cmd and "--upgrade-package" not in cmd, cmd
+
+
+def test_with_uv_flashinfers_kernel_wheels_install_through_uv_before_the_repin(
+        monkeypatch, tmp_path):
+    """vLLM's plan, uv's installs: the two kernel wheels FlashInfer would have fetched through
+    pip come through uv, still ahead of the toolchain re-pin, which keeps the last word."""
+    venv, seen = _uv_commands(monkeypatch, tmp_path, ("core", "vllm"),
+                              kernels_plan=lambda v: KERNEL_PLAN)
+    assert not any(_is_download_kernels(c) for c in seen), seen
+    cubin, jit = seen[-3], seen[-2]
+    for cmd in (cubin, jit):
+        assert cmd[:2] == [str(venv / "bin" / "uv"), "pip"], cmd
+    assert cubin[-3:] == ["--no-deps", "--index-url", "https://flashinfer.ai/whl"], cubin
+    assert "flashinfer-jit-cache==0.7.3+cu130" in jit, jit
+    assert _is_repin(seen[-1]) and seen[-1][-1] == f"cuda-toolkit[nvcc,cccl]=={TOOLKIT}"
+    named = [seen[-1][i + 1] for i, a in enumerate(seen[-1]) if a == "--upgrade-package"]
+    assert named == ["cuda-toolkit"], seen[-1]
+
+
+def test_with_uv_an_unreadable_kernel_plan_runs_vllms_own_command(monkeypatch, tmp_path,
+                                                                  capsys):
+    venv, seen = _uv_commands(monkeypatch, tmp_path, ("core", "vllm"),
+                              kernels_plan=lambda v: None)
+    assert seen[-2] == [str(venv / "bin" / "vllm"), "download-kernels"], seen
+    assert not any(_is_kernel_wheel(c) for c in seen), seen
+    assert "through pip" in capsys.readouterr().out
+
+
+def test_with_uv_a_failed_kernel_wheel_hands_over_to_vllms_own_command(monkeypatch, tmp_path):
+    """A uv failure stops the uv installs and gives vLLM's pip-based command one try, rather
+    than leaving the kernels to compile on the first start."""
+    venv = _uv_venv(monkeypatch, tmp_path)
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append([str(c) for c in cmd])
+        return 1 if _is_kernel_wheel(seen[-1]) else 0
+
+    M._install_python_extras(run, venv, ("core", "vllm"), toolkit_version=lambda v: TOOLKIT,
+                             kernels_plan=lambda v: KERNEL_PLAN)
+    assert [c for c in seen if _is_kernel_wheel(c)] == [seen[-3]], seen   # cubin, then stop
+    assert seen[-2] == [str(venv / "bin" / "vllm"), "download-kernels"], seen
+    assert _is_repin(seen[-1]), seen
+
+
+def test_with_pip_the_kernel_plan_is_never_asked_for(monkeypatch, tmp_path):
+    venv = _uv_venv(monkeypatch, tmp_path)
+    monkeypatch.setenv("GLQ_USE_UV", "0")
+    seen = []
+
+    def no_plan(v):
+        raise AssertionError("asked vLLM for a kernel plan on the pip path")
+
+    M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
+                             venv, ("core", "vllm"), toolkit_version=lambda v: TOOLKIT,
+                             kernels_plan=no_plan)
+    assert seen[-2] == [str(venv / "bin" / "vllm"), "download-kernels"], seen
+
+
+def test_vllms_kernel_download_runs_without_glqs_vllm_plugin(tmp_path):
+    """`vllm download-kernels` loads vLLM's plugins, and glq's builds the CUDA extension when
+    it loads. At that point the vLLM install has moved nvcc past torch's CUDA headers (the
+    re-pin comes after), so the build fails: 17-25 s and three `FAILED: glq_*.cuda.o` lines in
+    every install log, pip and uv alike (measured 2026-12-07). Fetching wheels needs no
+    plugin, and an empty VLLM_PLUGINS loads none."""
+    calls = []
+    M._install_python_extras(lambda cmd, **kw: calls.append(([str(c) for c in cmd], kw)),
+                             tmp_path / "venv", ("core", "vllm"),
+                             toolkit_version=lambda v: TOOLKIT)
+    (_, kw), = [c for c in calls if _is_download_kernels(c[0])]
+    assert kw["env"]["VLLM_PLUGINS"] == "", kw
+    assert kw["env"]["PATH"] == os.environ["PATH"], "the rest of the environment is kept"
+
+
+def test_the_kernel_plan_is_read_without_glqs_vllm_plugin(tmp_path):
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "vllm").write_text("#!/bin/sh\n")
+    seen = {}
+
+    class Done:
+        returncode, stdout = 0, "Command: …"
+
+    def run(cmd, **kw):
+        seen.update(kw, cmd=[str(c) for c in cmd])
+        return Done
+
+    assert M._kernel_install_plan(venv, run=run) == "Command: …"
+    assert seen["cmd"][-2:] == ["download-kernels", "--dry-run"], seen
+    assert seen["env"]["VLLM_PLUGINS"] == "", seen
+
+
+def test_a_dry_run_reads_no_kernel_plan(monkeypatch, tmp_path, capsys):
+    """`--dry-run` changes nothing and runs nothing: not even vLLM's own dry run."""
+    venv = _uv_venv(monkeypatch, tmp_path)
+
+    def no_plan(v):
+        raise AssertionError("ran vllm download-kernels --dry-run under --dry-run")
+
+    M._install_python_extras(M.Runner(dry_run=True), venv, ("core", "vllm"),
+                             toolkit_version=lambda v: TOOLKIT, kernels_plan=no_plan)
+    assert "download-kernels" in capsys.readouterr().out
+
+
+def test_with_uv_the_cpu_wheel_resolves_across_both_indexes(monkeypatch, tmp_path):
+    from glq.installer import cpu_wheel
+    monkeypatch.setattr(cpu_wheel, "latest_cpu_wheel_url",
+                        lambda arch, fetch=None: cpu_wheel.FALLBACK_X86)
+    _, seen = _uv_commands(monkeypatch, tmp_path, ("core", "vllm"), device="cpu")
+    cmd = next(c for c in seen if "--extra-index-url" in c)
+    assert cmd[cmd.index("--index-strategy") + 1] == "unsafe-best-match", cmd
+    _, cuda = _uv_commands(monkeypatch, tmp_path / "c", ("core", "vllm"))
+    assert not any("--index-strategy" in c for c in cuda), cuda
+
+
+def test_glq_use_uv_0_keeps_pip_with_uv_present(monkeypatch, tmp_path):
+    venv = _uv_venv(monkeypatch, tmp_path)
+    monkeypatch.setenv("GLQ_USE_UV", "0")
+    seen = []
+    M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
+                             venv, ("core", "quantize"))
+    assert seen == [[str(venv / "bin" / "pip"), "install", "glq[quantize]"]], seen
+
+
+def test_a_pip_mirror_keeps_pip_and_the_installer_says_why(monkeypatch, tmp_path, capsys):
+    venv = _uv_venv(monkeypatch, tmp_path)
+    monkeypatch.setenv("PIP_INDEX_URL", "https://mirror.example/simple")
+    seen = []
+    M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
+                             venv, ("core", "quantize"))
+    assert seen == [[str(venv / "bin" / "pip"), "install", "glq[quantize]"]], seen
+    out = capsys.readouterr().out
+    assert "PIP_INDEX_URL" in out and "pip" in out, out
+
+
+def test_open_webui_installs_into_its_own_venv_with_the_main_venvs_uv(monkeypatch, tmp_path):
+    venv = _uv_venv(monkeypatch, tmp_path)
+    monkeypatch.setattr(M, "GLQ_HOME", tmp_path / "home")
+    monkeypatch.setattr(M.sys, "version_info", (3, 12, 0))
+    seen = []
+    M._install_open_webui(lambda cmd, **kw: seen.append([str(c) for c in cmd]), venv)
+    webui = tmp_path / "home" / "venv-webui"
+    install = seen[-1]
+    assert install[0] == str(venv / "bin" / "uv"), install
+    assert install[install.index("--python") + 1] == str(webui / "bin" / "python"), install
+    assert install[-1] == "open-webui", install

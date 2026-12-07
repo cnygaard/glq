@@ -37,6 +37,37 @@ def _run(args, env=None, timeout=60):
                           timeout=timeout, env=e)
 
 
+def _run_clean(args, tmp_path, env=None):
+    """`_run` with no pip settings from the machine running the tests: no `PIP_*`
+    variables, no `GLQ_USE_UV`, an empty HOME, and every pip config file off. A mirror set
+    up for pip on a developer's machine would otherwise decide which front end the
+    installer picks."""
+    e = {k: v for k, v in os.environ.items()
+         if not k.startswith("PIP_") and k != "GLQ_USE_UV"}
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    e.update({"HOME": str(home), "GLQ_HOME": str(tmp_path / "h"), "SHELL": "/bin/bash",
+              "XDG_CONFIG_DIRS": str(tmp_path / "xdg"), "PIP_CONFIG_FILE": os.devnull})
+    e.update(env or {})
+    return subprocess.run(["bash", INSTALL_SH, *args], capture_output=True, text=True,
+                          timeout=60, env=e)
+
+
+def _package_installs(stdout) -> list[str]:
+    """The printed commands that install packages into the venv, by either front end
+    (`pip install …` or `uv pip install …`). Leaves out the two that only prepare the front
+    end: pip upgrading itself, and pip installing uv."""
+    out = []
+    for line in stdout.splitlines():
+        if "[dry-run]" not in line or "pip install" not in line:
+            continue
+        last = line.rstrip().split()[-1]
+        if last == "pip" or last.startswith("uv=="):
+            continue
+        out.append(line)
+    return out
+
+
 def test_it_exists_and_is_executable():
     assert os.path.isfile(INSTALL_SH)
     assert os.access(INSTALL_SH, os.X_OK), "must be chmod +x for a git-cloned run"
@@ -248,10 +279,7 @@ def test_glq_source_installs_the_given_spec_instead_of_pypi(tmp_path):
     # appears in the passthrough line, and pytest's tmp dir is named after the test, so a
     # loose `"install" in line` check matches the venv path and passes for the wrong
     # reason. (It did, on the first run of this test.)
-    installs = [ln for ln in proc.stdout.splitlines() if "pip install --upgrade" in ln]
-    assert installs, f"no pip install command printed:\n{proc.stdout}"
-
-    glq_installs = [ln for ln in installs if ln.rstrip().split()[-1] != "pip"]
+    glq_installs = _package_installs(proc.stdout)
     assert glq_installs, f"no glq install command printed:\n{proc.stdout}"
     assert all("/wheels/glq-9.9.9.whl" in ln for ln in glq_installs), (
         f"still installing glq from PyPI despite --glq-source: {glq_installs}")
@@ -283,8 +311,7 @@ def test_core_installs_the_build_toolchain_glq_compiles_with(tmp_path):
                 env={"GLQ_HOME": str(tmp_path / "h"), "GLQ_ASSUME_GPU": "1"})
     assert proc.returncode == 0, proc.stderr
 
-    installs = [ln for ln in proc.stdout.splitlines()
-                if "pip install --upgrade" in ln and ln.rstrip().split()[-1] != "pip"]
+    installs = _package_installs(proc.stdout)
     assert installs, f"no glq install command printed:\n{proc.stdout}"
     line = installs[0]
 
@@ -350,6 +377,154 @@ def test_glq_source_and_glq_version_are_mutually_exclusive(tmp_path):
 
 def test_glq_source_is_documented_in_help():
     assert "--glq-source" in _run(["--help"]).stdout
+
+
+# ------------------------------------------------- uv does the package installs, pip stays
+#
+# pip downloads one file at a time; uv downloads in parallel. install.sh puts an exactly
+# pinned uv into the venv with pip, then installs with `uv pip install`. pip stays in the venv:
+# `vllm download-kernels` runs FlashInfer's installer through it. The uv command's own rules
+# are in tests/test_installer_pipcmd.py; these check install.sh applies them.
+
+def _venv_bin(tmp_path, exe):
+    return str(tmp_path / "h" / "venv" / "bin" / exe)
+
+
+def test_uv_is_installed_into_the_venv_with_an_exact_pin(tmp_path):
+    """Exact, like the vLLM pin: uv's resolver is part of what decides the environment, so a
+    new uv is a change to test, not one to pick up."""
+    pin = re.search(r'^UV_SPEC="(uv==\d+\.\d+\.\d+)"$', _read(INSTALL_SH), re.M)
+    assert pin, "UV_SPEC is not an exact uv pin"
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert f"[dry-run] {_venv_bin(tmp_path, 'pip')} install {pin.group(1)}" in proc.stdout, (
+        proc.stdout)
+
+
+def test_packages_install_through_uv_pip(tmp_path):
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    line = _package_installs(proc.stdout)[0]
+    cmd = line.split("[dry-run] ", 1)[1].split()
+    assert cmd[:6] == [_venv_bin(tmp_path, "uv"), "pip", "install", "--python",
+                       _venv_bin(tmp_path, "python"), "--compile-bytecode"], line
+    assert "--upgrade" not in cmd, f"--upgrade lets every package in the venv move: {line}"
+    named = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--upgrade-package"]
+    assert named == ["glq", "ninja"], line
+    assert cmd[-2:] == ["glq", "ninja"], line
+
+
+def test_uv_rebuilds_a_glq_source_every_time(tmp_path):
+    """uv reuses its cached build of a local directory until that directory's pyproject.toml
+    changes, so a tree edited and installed again would install the old code."""
+    proc = _run_clean(["--dry-run", "--yes", "--glq-source", "/src/glq"], tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    line = _package_installs(proc.stdout)[0]
+    assert "--reinstall-package glq" in line and line.rstrip().endswith("/src/glq ninja"), line
+    plain = _package_installs(_run_clean(["--dry-run", "--yes"], tmp_path).stdout)[0]
+    assert "--reinstall-package" not in plain, plain
+
+
+@pytest.mark.parametrize("how", [["--no-uv"], "GLQ_USE_UV=0"])
+def test_pip_is_kept_when_asked(tmp_path, how):
+    args, env = (how, None) if isinstance(how, list) else ([], dict([how.split("=")]))
+    proc = _run_clean(["--dry-run", "--yes", *args], tmp_path, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "install uv==" not in proc.stdout, proc.stdout
+    assert _package_installs(proc.stdout)[0].split("[dry-run] ", 1)[1] == \
+        f"{_venv_bin(tmp_path, 'pip')} install --upgrade glq ninja", proc.stdout
+    assert "with pip" in proc.stdout, proc.stdout
+
+
+def test_a_bad_glq_use_uv_value_is_refused(tmp_path):
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path, env={"GLQ_USE_UV": "yes"})
+    assert proc.returncode != 0 and "GLQ_USE_UV" in proc.stderr, proc.stderr
+
+
+def test_a_pip_mirror_variable_keeps_pip_and_says_why(tmp_path):
+    """uv reads no PIP_* variable: with one pointing at a company mirror, a uv install would
+    go around it."""
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path,
+                      env={"PIP_INDEX_URL": "https://mirror.example/simple"})
+    assert proc.returncode == 0, proc.stderr
+    assert "install uv==" not in proc.stdout
+    assert _package_installs(proc.stdout)[0].split("[dry-run] ", 1)[1].startswith(
+        f"{_venv_bin(tmp_path, 'pip')} install --upgrade"), proc.stdout
+    assert "PIP_INDEX_URL" in proc.stdout and "uv does not read" in proc.stdout, proc.stdout
+
+
+def test_a_pip_conf_mirror_keeps_pip_but_a_cache_dir_does_not(tmp_path):
+    conf = tmp_path / "home" / ".config" / "pip" / "pip.conf"
+    conf.parent.mkdir(parents=True)
+    env = {"PIP_CONFIG_FILE": ""}            # files on, as on a user's machine
+
+    conf.write_text("[global]\ncache-dir = /pipcache\n")
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path, env=env)
+    assert " pip install --python " in _package_installs(proc.stdout)[0], proc.stdout
+
+    conf.write_text("[global]\nindex-url = https://mirror.example/simple\n")
+    proc = _run_clean(["--dry-run", "--yes"], tmp_path, env=env)
+    assert "install uv==" not in proc.stdout
+    assert str(conf) in proc.stdout and "index-url" in proc.stdout, proc.stdout
+
+
+def test_the_choice_is_handed_to_stage_two(tmp_path):
+    """`glq-setup` does the vLLM, chat and extras installs, so it has to use the same front
+    end install.sh chose."""
+    uv = _run_clean(["--dry-run", "--yes"], tmp_path).stdout
+    assert re.search(r"would run: GLQ_USE_UV=1 \S+/bin/python -m glq.installer", uv), uv
+    pip = _run_clean(["--dry-run", "--yes", "--no-uv"], tmp_path).stdout
+    assert re.search(r"would run: GLQ_USE_UV=0 \S+/bin/python -m glq.installer", pip), pip
+
+
+def test_no_uv_is_documented_in_help():
+    assert "--no-uv" in _run(["--help"]).stdout
+
+
+def _run_install_fns(tmp_path, body, *, use_uv="1", glq_source=""):
+    """Run install.sh's front-end functions for real, against a fake venv whose `pip` logs
+    each call to calls.log and refuses `uv==…` (a mirror without uv, a platform without a
+    uv wheel), and whose `uv` logs too."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    (venv / "bin" / "pip").write_text(
+        f'#!/bin/sh\necho "pip $*" >> "{log}"\n'
+        'case "$*" in *uv==*) exit 1 ;; esac\nexit 0\n')
+    (venv / "bin" / "uv").write_text(f'#!/bin/sh\necho "uv $*" >> "{log}"\nexit 0\n')
+    for exe in ("pip", "uv"):
+        (venv / "bin" / exe).chmod(0o755)
+    script = f'''
+        set -euo pipefail
+        IFS=$'\\n\\t'
+        GLQ_VENV="{venv}"; DRY_RUN=0; USE_UV={use_uv}; GLQ_SOURCE="{glq_source}"
+        UV_SPEC=$(sed -n 's/^UV_SPEC="\\(.*\\)"$/\\1/p' "{INSTALL_SH}")
+        say() {{ printf '%s\\n' "$*"; }}
+        warn() {{ printf '%s\\n' "$*" >&2; }}
+        source <(sed -n '/^run()/,/^}}/p; /^dist_name()/,/^}}/p; /^bootstrap_uv()/,/^}}/p; /^pip_install()/,/^}}/p' "{INSTALL_SH}")
+        {body}
+    '''
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    return proc, (log.read_text() if log.exists() else "")
+
+
+def test_a_failed_uv_install_falls_back_to_pip(tmp_path):
+    proc, calls = _run_install_fns(tmp_path, 'bootstrap_uv\npip_install --upgrade glq ninja')
+    assert proc.returncode == 0, proc.stderr
+    assert "installing with pip instead" in proc.stderr, proc.stderr
+    assert calls.splitlines()[-1] == "pip install --upgrade glq ninja", calls
+    assert not any(c.startswith("uv ") for c in calls.splitlines()), calls
+
+
+def test_a_working_uv_does_the_install(tmp_path):
+    """The other branch, and the mechanism check: the install really reaches `uv`."""
+    venv = tmp_path / "venv"
+    proc, calls = _run_install_fns(
+        tmp_path, 'pip_install --upgrade "cuda-toolkit[nvcc,cccl]==13.0.3.0"')
+    assert proc.returncode == 0, proc.stderr
+    assert calls.splitlines() == [
+        f"uv pip install --python {venv}/bin/python --compile-bytecode "
+        "--upgrade-package cuda-toolkit cuda-toolkit[nvcc,cccl]==13.0.3.0"], calls
 
 
 @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
