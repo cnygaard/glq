@@ -775,8 +775,8 @@ vLLM, transformers and lm-eval, plus `glq-chat` and the pi coding agent for
 ghcr.io/cnygaard/glq-env:latest     # glq + vLLM + transformers + lm-eval + chat + pi
 ```
 
-The image is built on plain `ubuntu:24.04` and gets its CUDA toolchain from pip
-(the same path `install.sh` takes on your own machine), so there is no system
+The image is built on plain `ubuntu:24.04` and gets its CUDA toolchain from PyPI
+wheels (the same path `install.sh` takes on your own machine), so there is no system
 CUDA version to match — `--gpus all` supplies the driver at run time. Versions
 are not pinned here because the installer resolves them; the image records what
 it actually got at `/home/glq/glq-image-versions`.
