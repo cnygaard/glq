@@ -109,6 +109,20 @@ class TestCUDAGraphBucketWrapper:
         assert out.logits.shape == (2, 64, tiny_model.config.vocab_size)
         assert not wrapper._graphs, "use_cache=True must bypass graph capture"
 
+    def test_a_cache_under_its_new_name_falls_back(self, tiny_model):
+        """transformers 5.25 hands the cache over as `cache=`. A bucket graph carries no cache,
+        so a call with one must go to eager, whichever name it arrives under."""
+        from transformers import DynamicCache
+        from glq.cuda_graph import CUDAGraphBucketWrapper, cache_kwarg
+        wrapper = CUDAGraphBucketWrapper(tiny_model, buckets=[(4, 128)], padding="right")
+
+        ids = torch.randint(0, 256, (2, 64), dtype=torch.long, device="cuda")
+        cache = DynamicCache(config=tiny_model.config)
+        out = wrapper(ids, **{cache_kwarg(tiny_model.forward): cache})
+        assert out.logits.shape == (2, 64, tiny_model.config.vocab_size)
+        assert not wrapper._graphs, "a call with a cache must bypass graph capture"
+        assert cache.get_seq_length() == 64, "the eager forward must have filled the cache"
+
     def test_replay_faster_than_capture(self, tiny_model):
         from glq.cuda_graph import CUDAGraphBucketWrapper
         buckets = [(4, 128)]
@@ -145,3 +159,17 @@ class TestPhaseAWrapperStillWorks:
         ids = torch.randint(0, 256, (1, 8), dtype=torch.long, device="cuda")
         out = wrapper.generate(ids, max_new_tokens=8)
         assert out.shape[0] == 1 and out.shape[1] == 16
+
+    def test_decode_wrapper_passes_the_cache_without_a_deprecation_warning(self, tiny_model):
+        """On transformers 5.25 every forward that gets `past_key_values=` warns. The wrapper
+        hands the StaticCache over under the model's own keyword, so a decode warns nothing."""
+        import warnings
+        from glq.cuda_graph import CUDAGraphWrapper
+        wrapper = CUDAGraphWrapper(tiny_model, max_cache_len=256)
+        ids = torch.randint(0, 256, (1, 8), dtype=torch.long, device="cuda")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = wrapper.generate(ids, max_new_tokens=8)
+        assert out.shape == (1, 16)
+        named = [str(w.message) for w in caught if "past_key_values" in str(w.message)]
+        assert not named, named

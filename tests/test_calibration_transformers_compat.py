@@ -170,3 +170,22 @@ def test_an_indexed_layer_gets_the_compression_mask_whatever_the_profile(new_map
     model's own forward hands every such layer on this transformers."""
     kw = _kwargs({}, ["indexed_attention"], 0)
     assert kw["attention_mask"].dtype == torch.long
+
+
+# ------------------------------------------------------------------------------ the cache keyword
+
+class _Gemma4Rotary:
+    def __call__(self, h, position_ids=None, layer_type=None):
+        return torch.zeros(1), torch.zeros(1)
+
+
+def test_gemma4_calibration_passes_no_cache_keyword():
+    """transformers 5.25 renamed the decoder layers' `past_key_values` to `cache`, and its
+    `deprecate_kwarg` warns (FutureWarning) whenever the old name is passed, even as None:
+    once per layer per calibration sample. Both names default to None on 5.22.2 and 5.25.1,
+    so calibration leaves the cache out instead of picking a name."""
+    cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(
+        layer_types=["sliding_attention", "full_attention"]))
+    kw = qm._build_forward_kwargs({"forward_kwargs": "gemma4"}, torch.zeros(1, S, 8),
+                                  _Gemma4Rotary(), layer_idx=1, cfg=cfg)
+    assert "past_key_values" not in kw and "cache" not in kw, sorted(kw)

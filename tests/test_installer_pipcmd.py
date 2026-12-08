@@ -266,6 +266,28 @@ flashinfer-jit-cache==0.7.3+cu130
 Dry run requested; pip install was not executed.
 """
 
+# The same plan from FlashInfer 0.7.6.post1 (the version vLLM 0.35.0 pins), captured with
+# `vllm download-kernels --dry-run` on a box, interpreter path made {py}. Same format.
+FLASHINFER_076_DRY_RUN = """\
+=== Cubin Wheel Install ===
+FlashInfer version: 0.7.6.post1
+Wheel index: https://flashinfer.ai/whl
+Requirement: flashinfer-cubin==0.7.6.post1
+Command: {py} -m pip install --upgrade --no-deps --index-url https://flashinfer.ai/whl \
+flashinfer-cubin==0.7.6.post1
+Dry run requested; pip install was not executed.
+=== JIT Cache Wheel Install ===
+FlashInfer version: 0.7.6.post1
+CUDA version: 13.0
+Wheel CUDA label: cu130
+Install mode: all
+Wheel index: https://flashinfer.ai/whl/cu130
+Requirement: flashinfer-jit-cache==0.7.6.post1+cu130
+Command: {py} -m pip install --upgrade --index-url https://flashinfer.ai/whl/cu130 \
+flashinfer-jit-cache==0.7.6.post1+cu130
+Dry run requested; pip install was not executed.
+"""
+
 
 def _uv_head(venv) -> list:
     return [str(venv / "bin" / "uv"), "pip", "install", "--python",
@@ -277,18 +299,20 @@ def _kernel_installs(venv, plan, env):
     return None if cmds is None else [[str(c) for c in cmd] for cmd in cmds]
 
 
-def test_each_flashinfer_install_becomes_a_uv_install(tmp_path, clean_env):
+@pytest.mark.parametrize("dry_run, ver", [(FLASHINFER_DRY_RUN, "0.7.3"),
+                                          (FLASHINFER_076_DRY_RUN, "0.7.6.post1")])
+def test_each_flashinfer_install_becomes_a_uv_install(tmp_path, clean_env, dry_run, ver):
     """Same wheels, same index, same --no-deps: only the front end changes. FlashInfer's
     --upgrade becomes --upgrade-package for the one package each command names, as for every
     other install here: the jit-cache resolve pulls its six providers from FlashInfer's index,
     and uv's --upgrade would let anything else in that resolve move with them."""
     venv = _venv(tmp_path)
-    plan = FLASHINFER_DRY_RUN.format(py=venv / "bin" / "python")
+    plan = dry_run.format(py=venv / "bin" / "python")
     assert _kernel_installs(venv, plan, clean_env) == [
-        _uv_head(venv) + ["--upgrade-package", "flashinfer-cubin", "flashinfer-cubin==0.7.3",
+        _uv_head(venv) + ["--upgrade-package", "flashinfer-cubin", f"flashinfer-cubin=={ver}",
                           "--no-deps", "--index-url", "https://flashinfer.ai/whl"],
         _uv_head(venv) + ["--upgrade-package", "flashinfer-jit-cache",
-                          "flashinfer-jit-cache==0.7.3+cu130",
+                          f"flashinfer-jit-cache=={ver}+cu130",
                           "--index-url", "https://flashinfer.ai/whl/cu130"],
     ]
 

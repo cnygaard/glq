@@ -21,10 +21,26 @@ Usage:
     # lm_eval.simple_evaluate(model=hflm_instance, ...) now replays graphs
 """
 
+import inspect
 from dataclasses import dataclass
 
 import torch
 from transformers import StaticCache
+
+
+def cache_kwarg(fn) -> str:
+    """The keyword ``fn`` takes its KV cache under.
+
+    transformers 5.25 renamed ``past_key_values`` to ``cache`` across its models (and in
+    ``generate``). The old name still works there, but each call that passes it, even as
+    None, raises a FutureWarning; releases up to 5.24 take only the old name. The
+    deprecation wrapper keeps the wrapped signature, so ``cache`` shows up in it.
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return "past_key_values"
+    return "cache" if "cache" in params else "past_key_values"
 
 
 class CUDAGraphWrapper:
@@ -69,13 +85,14 @@ class CUDAGraphWrapper:
         )
 
         # Prefill (eager) — process full prompt
+        cache_kw = {cache_kwarg(self.model.forward): cache}
         cache_position = torch.arange(prompt_len, device=device)
         out = self.model(
             input_ids,
             cache_position=cache_position,
-            past_key_values=cache,
             use_cache=True,
             return_dict=True,
+            **cache_kw,
         )
         next_token = out.logits[:, -1:].argmax(dim=-1)
         generated = [next_token]
@@ -87,9 +104,9 @@ class CUDAGraphWrapper:
             out = self.model(
                 next_token,
                 cache_position=cp,
-                past_key_values=cache,
                 use_cache=True,
                 return_dict=True,
+                **cache_kw,
             )
             next_token = out.logits[:, -1:].argmax(dim=-1)
             generated.append(next_token)
@@ -109,9 +126,9 @@ class CUDAGraphWrapper:
             out = self.model(
                 self._static_input_ids,
                 cache_position=self._static_cache_position,
-                past_key_values=cache,
                 use_cache=True,
                 return_dict=True,
+                **cache_kw,
             )
         self._static_logits = out.logits
         self._graph = graph
@@ -178,7 +195,7 @@ class CUDAGraphBucketWrapper:
     Falls back to eager ``model(...)`` for:
       * inputs larger than the biggest bucket,
       * ``use_cache=True`` (decode path — use ``CUDAGraphWrapper`` instead),
-      * ``past_key_values is not None``.
+      * a cache, as ``cache=`` (transformers 5.25+) or ``past_key_values=``.
 
     Use ``wrap_hflm(hflm, buckets=...)`` to plug this into lm-eval's HFLM
     backend transparently.
@@ -305,7 +322,11 @@ class CUDAGraphBucketWrapper:
 
         B_real, S_real = input_ids.shape
         bucket = self._select_bucket(B_real, S_real)
-        pkv = kwargs.get("past_key_values", None)
+        # A cache under either name means stateful decode, which the bucket graphs do not
+        # carry: transformers 5.25 passes it as `cache`, earlier releases as `past_key_values`.
+        pkv = kwargs.get("past_key_values")
+        if pkv is None:
+            pkv = kwargs.get("cache")
         if (bucket is None
                 or kwargs.get("use_cache", False)
                 or pkv is not None):
