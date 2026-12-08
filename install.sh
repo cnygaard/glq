@@ -14,9 +14,10 @@
 # functions and does nothing.
 #
 # It does not use sudo. If a system package is missing it tells you the apt line and stops,
-# rather than escalating on your behalf. It also fetches nothing itself — pip does all the
-# downloading — so the only curls in the installer are the nvm and rustup bootstraps in
-# glq/installer, which pin the transport (see test_every_curl_invocation_pins_https_and_tls).
+# rather than escalating on your behalf. It also fetches nothing itself — pip and uv do all
+# the downloading (uv is a wheel pip puts into the venv) — so the only curls in the installer
+# are the nvm and rustup bootstraps in glq/installer, which pin the transport (see
+# test_every_curl_invocation_pins_https_and_tls).
 
 set -euo pipefail
 IFS=$'\n\t'
@@ -32,6 +33,14 @@ PREFLIGHT_ONLY=0
 ASSUME_NO_GPU=0
 MODIFY_PATH=1
 PASSTHRU=()
+
+# uv does the package installs: pip fetches one file at a time, uv downloads in parallel.
+# pip puts it into the venv and stays there too (`vllm download-kernels` runs FlashInfer's
+# installer through pip). Pinned exactly, like vLLM: uv's resolver is part of what decides
+# the environment, so a new uv is a change to test, not one to pick up. --no-uv or
+# GLQ_USE_UV=0 installs with pip, as every release before this one did.
+UV_SPEC="uv==0.13.13"
+USE_UV="${GLQ_USE_UV:-1}"
 
 # Overridable like GLQ_HOME so the distro mapping can be exercised without seven machines.
 GLQ_OS_RELEASE="${GLQ_OS_RELEASE:-/etc/os-release}"
@@ -95,6 +104,9 @@ GLQ installer
                       (vLLM CPU backend — expect single-digit tok/s)
   --preflight         check prerequisites and exit (changes nothing)
   --no-modify-path    don't append the venv bin dir to PATH in ~/.bashrc / ~/.zshrc
+  --no-uv             install packages with pip rather than uv (slower). pip is also
+                      used when pip has an index, proxy or certificate configured,
+                      because uv does not read pip's settings
   --dry-run           print every command, change nothing
   --allow-root        permit running as root (not recommended)
   -h, --help          this message
@@ -110,6 +122,7 @@ parse_args() {
             --cpu)          ASSUME_NO_GPU=1; PASSTHRU+=("--cpu"); shift ;;
             --assume-no-gpu) ASSUME_NO_GPU=1; PASSTHRU+=("--cpu"); shift ;;  # pre---cpu alias
             --no-modify-path) MODIFY_PATH=0; shift ;;
+            --no-uv)        USE_UV=0; shift ;;
             --dry-run)      DRY_RUN=1; PASSTHRU+=("$1"); shift ;;
             --allow-root)   ALLOW_ROOT=1; shift ;;
             --glq-version)  [ $# -ge 2 ] || die "--glq-version needs a value"
@@ -407,6 +420,111 @@ create_venv() {
     run "$py" -m venv "$GLQ_VENV"
 }
 
+# Where pip is told to fetch from, or connect through, as a phrase to print; nothing when
+# there is no such setting. uv reads neither pip.conf nor PIP_* variables, so with one of
+# these set, a uv install would go around the mirror, proxy or certificate set up for pip.
+# Other settings (cache-dir, timeout, ...) change nothing about where packages come from.
+# The files are pip's own list: site-wide, per user, the venv's, then PIP_CONFIG_FILE, which
+# turns them all off when it is /dev/null. glq/installer/pipcmd.py applies the same rule
+# for a `glq-setup` run on its own.
+pip_network_setting() {
+    local IFS=' ' key var f found
+    for key in INDEX_URL EXTRA_INDEX_URL FIND_LINKS NO_INDEX TRUSTED_HOST CERT CLIENT_CERT PROXY; do
+        var="PIP_$key"
+        if [ -n "${!var:-}" ]; then
+            printf '%s is set' "$var"
+            return 0
+        fi
+    done
+    if [ "${PIP_CONFIG_FILE:-}" = /dev/null ]; then
+        return 0
+    fi
+    local files=() d
+    IFS=':'
+    for d in ${XDG_CONFIG_DIRS:-/etc/xdg}; do
+        if [ -n "$d" ]; then files+=("$d/pip/pip.conf"); fi
+    done
+    IFS=' '
+    files+=(/etc/pip.conf "${XDG_CONFIG_HOME:-$HOME/.config}/pip/pip.conf" \
+            "$HOME/.pip/pip.conf" "$GLQ_VENV/pip.conf")
+    if [ -n "${PIP_CONFIG_FILE:-}" ]; then files+=("$PIP_CONFIG_FILE"); fi
+    for f in "${files[@]}"; do
+        [ -r "$f" ] || continue
+        if found=$(grep -m1 -oE '^[[:space:]]*(index[-_]url|extra[-_]index[-_]url|find[-_]links|no[-_]index|trusted[-_]host|cert|client[-_]cert|proxy)[[:space:]]*[=:]' "$f"); then
+            printf '%s sets %s' "$f" "$(printf '%s' "$found" | tr -d ' \t=:' | tr '_' '-')"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# uv by default; pip when asked (--no-uv, GLQ_USE_UV=0), or when pip carries a setting uv
+# would not read. Said either way: it decides whose messages the user reads if an install
+# fails.
+choose_installer() {
+    local why
+    if [ "$USE_UV" -eq 0 ]; then
+        say "== installing packages with pip (--no-uv / GLQ_USE_UV=0)"
+        return 0
+    fi
+    why="$(pip_network_setting)"
+    if [ -n "$why" ]; then
+        USE_UV=0
+        say "== installing packages with pip: $why, which uv does not read"
+    fi
+}
+
+# pip installs uv into the venv. If that fails (a mirror without uv, a platform without a uv
+# wheel), the installs go through pip, as they did before uv.
+bootstrap_uv() {
+    [ "$USE_UV" -eq 1 ] || return 0
+    say "== installing $UV_SPEC into the venv; it does the package installs (--no-uv: pip)"
+    if ! run "$GLQ_VENV/bin/pip" install "$UV_SPEC"; then
+        warn "could not install $UV_SPEC; installing with pip instead"
+        USE_UV=0
+    fi
+}
+
+# The distribution a spec installs: `cuda-toolkit[nvcc,cccl]==$ver` -> cuda-toolkit.
+# The one spec here that is a path, URL or VCS ref is --glq-source, which is glq.
+dist_name() {
+    if [ -n "$GLQ_SOURCE" ] && [ "$1" = "$GLQ_SOURCE" ]; then
+        printf 'glq\n'
+    else
+        printf '%s\n' "${1%%[][<>=!~;@ ]*}"
+    fi
+}
+
+# pip_install [--upgrade] SPEC...  — install into the venv with `uv pip install` when
+# USE_UV=1, and otherwise with pip, exactly as before. The uv form differs in three places
+# (glq/installer/pipcmd.py has the full reasons):
+#   * --upgrade-package for each spec, because uv's --upgrade lets every package move;
+#   * --compile-bytecode, because uv otherwise leaves the .pyc files to the first vllm start;
+#   * --reinstall-package glq for --glq-source, because uv reuses its cached build of a local
+#     directory until that directory's pyproject.toml changes, and would install stale code.
+pip_install() {
+    local upgrade=0 spec name
+    if [ "${1:-}" = "--upgrade" ]; then
+        upgrade=1
+        shift
+    fi
+    if [ "$USE_UV" -eq 0 ]; then
+        if [ "$upgrade" -eq 1 ]; then
+            run "$GLQ_VENV/bin/pip" install --upgrade "$@"
+        else
+            run "$GLQ_VENV/bin/pip" install "$@"
+        fi
+        return
+    fi
+    local cmd=("$GLQ_VENV/bin/uv" pip install --python "$GLQ_VENV/bin/python" --compile-bytecode)
+    for spec in "$@"; do
+        name="$(dist_name "$spec")"
+        if [ "$upgrade" -eq 1 ]; then cmd+=(--upgrade-package "$name"); fi
+        if [ -n "$GLQ_SOURCE" ] && [ "$name" = glq ]; then cmd+=(--reinstall-package glq); fi
+    done
+    run "${cmd[@]}" "$@"
+}
+
 install_cuda_toolchain() {
     # nvcc + the CCCL headers NVIDIA's cuda_fp16.h includes, at the version torch already
     # chose. Deliberately a SEPARATE pip call: resolved alongside glq, pip picks the newest
@@ -426,7 +544,7 @@ install_cuda_toolchain() {
         warn "  GLQ compiles its kernels on first use — if that fails it will say why."
         return 0
     fi
-    run "$GLQ_VENV/bin/pip" install --upgrade "cuda-toolkit[nvcc,cccl]==$ver"
+    pip_install --upgrade "cuda-toolkit[nvcc,cccl]==$ver"
     repair_cuda_wheel_layout
 }
 
@@ -483,7 +601,8 @@ install_glq() {
     # NVIDIA's own cuda_fp16.h includes. ninja rides along with glq — it constrains nothing.
     say "== installing $spec + build toolchain (this pulls PyTorch and takes a few minutes)"
     run "$GLQ_VENV/bin/pip" install --upgrade pip
-    run "$GLQ_VENV/bin/pip" install --upgrade "$spec" ninja
+    bootstrap_uv
+    pip_install --upgrade "$spec" ninja
     # GLQ_ASSUME_GPU=1 is a test hook: the suite runs on no-GPU machines but must
     # still assert the GPU branch's behavior (mirrors ASSUME_NO_GPU in pre-flight).
     if [ "${GLQ_ASSUME_GPU:-0}" -eq 1 ] || { [ "$ASSUME_NO_GPU" -eq 0 ] \
@@ -557,12 +676,14 @@ ensure_venv_on_path() {
 }
 
 hand_over() {
+    # GLQ_USE_UV carries the front-end choice: glq.installer does the vLLM, chat and extras
+    # installs, and has to use what was chosen here, fallbacks included.
     say "== configuring"
     if [ "$DRY_RUN" -eq 1 ] && [ ! -x "$GLQ_VENV/bin/python" ]; then
-        say "  [dry-run] would run: $GLQ_VENV/bin/python -m glq.installer ${PASSTHRU[*]:-}"
+        say "  [dry-run] would run: GLQ_USE_UV=$USE_UV $GLQ_VENV/bin/python -m glq.installer ${PASSTHRU[*]:-}"
         return 0
     fi
-    "$GLQ_VENV/bin/python" -m glq.installer ${PASSTHRU[@]+"${PASSTHRU[@]}"}
+    GLQ_USE_UV="$USE_UV" "$GLQ_VENV/bin/python" -m glq.installer ${PASSTHRU[@]+"${PASSTHRU[@]}"}
 }
 
 main() {
@@ -574,6 +695,10 @@ main() {
         die "--glq-source and --glq-version are mutually exclusive: --glq-source already
     names exactly what to install."
     fi
+    case "$USE_UV" in
+        0|1) ;;
+        *) die "GLQ_USE_UV must be 0 (pip) or 1 (uv), not '$USE_UV'" ;;
+    esac
 
     # --preflight comes BEFORE the root check on purpose. It changes nothing, and the
     # people most likely to run it as root are the ones who need it most: anyone inside a
@@ -598,6 +723,7 @@ main() {
     check_venv_module "$py"
 
     create_venv "$py"
+    choose_installer
     install_glq
     ensure_venv_on_path
     hand_over

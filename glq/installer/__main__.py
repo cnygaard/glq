@@ -19,7 +19,7 @@ from pathlib import Path
 
 from glq import kv_compression as kv_env
 
-from . import configure, discovery, hardware, prompt, verify
+from . import configure, discovery, hardware, pipcmd, prompt, verify
 from .recommend import per_command_picks, rank
 
 GLQ_HOME = Path(os.environ.get("GLQ_HOME", Path.home() / ".glq"))
@@ -118,9 +118,54 @@ def _torch_cuda_toolkit_version(venv: Path, run=None) -> str | None:
     return ver if proc.returncode == 0 and ver else None
 
 
+def _without_vllm_plugins() -> dict:
+    """This environment, with vLLM told to load no plugins (an empty `VLLM_PLUGINS`).
+
+    For `vllm download-kernels`, which only fetches wheels. vLLM loads plugins in every CLI
+    command, and glq's builds its CUDA extension as it loads. During an install that build
+    cannot work: the vLLM install has just moved nvcc past torch's CUDA headers, and the
+    re-pin comes after the kernel download. It failed every time, 17-25 s and three
+    `FAILED: glq_*.cuda.o` lines in each install log (measured 2026-12-07).
+    """
+    return {**os.environ, "VLLM_PLUGINS": ""}
+
+
+def _kernel_install_plan(venv: Path, run=None) -> str | None:
+    """What `vllm download-kernels` would install, as its `--dry-run` prints it, or None.
+
+    vLLM picks FlashInfer's command, and FlashInfer the wheels, their index and the CUDA
+    label. This only reads that plan, so that the installs in it can go through uv
+    (`pipcmd.flashinfer_uv_installs`); left alone, FlashInfer runs them through pip.
+    """
+    vllm = _venv_bin(venv, "vllm")
+    if not vllm.exists():
+        return None
+    cmd = [str(vllm), "download-kernels", "--dry-run"]
+    print(f"  $ {shlex.join(cmd)}")
+    runner = run or subprocess.run
+    try:
+        proc = runner(cmd, capture_output=True, text=True, timeout=600,
+                      env=_without_vllm_plugins())
+    except Exception:                                             # noqa: BLE001
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def _install_python_extras(run: Runner, venv: Path, components, device: str = "cuda",
-                           toolkit_version=None) -> None:
-    pip = _venv_bin(venv, "pip")
+                           toolkit_version=None, kernels_plan=None) -> None:
+    # uv when install.sh put it in the venv, pip otherwise; `pipcmd` holds the rules for
+    # each. A pip setting uv would not read is the one choice worth a line here: install.sh
+    # says why for its own choice, but a plain `glq-setup` run has no install.sh before it.
+    with_uv, why_pip = pipcmd.use_uv(venv)
+    said = False
+
+    def install(specs, upgrade=False, extra_args=()):
+        nonlocal said
+        if why_pip and not said:
+            print(f"\n== installing with pip: {why_pip}")
+            said = True
+        return run(pipcmd.install_cmd(venv, specs, upgrade=upgrade, extra_args=extra_args))
+
     wanted = []
     extra_pip_args = []
     installed = False
@@ -146,7 +191,7 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         wanted += [GRADIO, "openai"]
     if wanted:
         print(f"\n== installing: {', '.join(wanted)}")
-        run([pip, "install", "--upgrade", *wanted, *extra_pip_args])
+        install(wanted, upgrade=True, extra_args=extra_pip_args)
         installed = True
     if "quantize" in components:
         # Deliberately a separate command with NO --upgrade: `glq[quantize]` names glq
@@ -154,7 +199,7 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         # release. Plain install leaves an already-satisfied glq alone and resolves only
         # the extra's missing deps (pyproject stays the single source of truth for them).
         print("\n== installing: glq[quantize]")
-        run([pip, "install", "glq[quantize]"])
+        install(["glq[quantize]"])
         installed = True
     if "bench" in components:
         # `glq-bench`'s quality tasks need `datasets` to fetch MMLU-Pro / AIME, and
@@ -167,7 +212,7 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         # incidental `datasets` (dragging in boto3/sentencepiece nobody benchmarking needs).
         # Same NO --upgrade reasoning as above: the spec names glq itself.
         print("\n== installing: glq[bench]")
-        run([pip, "install", "glq[bench]"])
+        install(["glq[bench]"])
         installed = True
     if "vllm" in components and device != "cpu":
         # FlashInfer's precompiled kernels. Without `flashinfer-cubin` and
@@ -183,14 +228,41 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         # That includes no `vllm` at all: when its install above failed, running it raises
         # rather than returning a code (measured on fedora:45, whose Python 3.15 vLLM
         # refuses), and the self-check below is what reports the missing server.
+        #
+        # Under uv, vLLM's command still installs through pip: FlashInfer's installer uses uv
+        # only in a venv uv created, and install.sh's is made by `python -m venv`. That left
+        # 1.76 GB of flashinfer-cubin and the seven jit-cache wheels on pip, one file at a
+        # time: 125 s, where every install before it (glq and torch, vLLM, the extras) took
+        # about 50 s together through uv (cold cache, 2026-12-07). So under uv the installer
+        # reads vLLM's plan from its `--dry-run` and runs the same installs through uv.
+        # vLLM's own command stays the fallback, for a plan it cannot read and for a uv
+        # install that fails.
         print("\n== FlashInfer's precompiled kernels (vllm download-kernels)")
-        try:
-            failed = run([_venv_bin(venv, "vllm"), "download-kernels"])
-        except OSError as exc:
-            failed = exc
-        if failed:
-            print("   note: `vllm download-kernels` failed; vLLM compiles these kernels "
-                  "on its first start instead (a few minutes, once)")
+        uv_cmds, failed = None, 0
+        if with_uv and not getattr(run, "dry_run", False):
+            plan = (kernels_plan or _kernel_install_plan)(venv)
+            uv_cmds = pipcmd.flashinfer_uv_installs(venv, plan) if plan else None
+            if uv_cmds is None:
+                print("   could not read vLLM's kernel plan; installing the kernels through "
+                      "pip, as vLLM does")
+        for cmd in uv_cmds or ():
+            try:
+                failed = run(cmd)
+            except OSError as exc:
+                failed = exc
+            if failed:
+                print("   note: installing the kernel wheels with uv failed; trying vLLM's "
+                      "own command (pip)")
+                break
+        if not uv_cmds or failed:
+            try:
+                failed = run([_venv_bin(venv, "vllm"), "download-kernels"],
+                             env=_without_vllm_plugins())
+            except OSError as exc:
+                failed = exc
+            if failed:
+                print("   note: `vllm download-kernels` failed; vLLM compiles these kernels "
+                      "on its first start instead (a few minutes, once)")
     if installed and device != "cpu":
         # Last, after every install above: they can move the CUDA build toolchain, and the
         # kernels need it to match torch's CUDA. install.sh pins nvcc and the CCCL headers to
@@ -205,7 +277,7 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         ver = (toolkit_version or _torch_cuda_toolkit_version)(venv)
         if ver:
             print(f"\n== re-pinning the CUDA build toolchain to torch's cuda-toolkit {ver}")
-            run([pip, "install", "--upgrade", f"cuda-toolkit[nvcc,cccl]=={ver}"])
+            install([f"cuda-toolkit[nvcc,cccl]=={ver}"], upgrade=True)
         else:
             print("\n== torch pinned no cuda-toolkit here; leaving the CUDA build "
                   "toolchain as it is")
@@ -242,12 +314,15 @@ def _self_check(venv: Path, components, device: str | None,
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
-def _install_open_webui(run: Runner) -> Path | None:
+def _install_open_webui(run: Runner, venv: Path | None = None) -> Path | None:
     """Open WebUI goes in its OWN venv, always.
 
     It pins 119 dependencies exactly, including `transformers==5.5.4`, while GLQ needs
     >=5.13.1 to serve gemma-4. Sharing a venv silently downgrades transformers and breaks
     GLQ. It also requires Python >=3.11,<3.13 where glq needs >=3.12.
+
+    The install itself uses the main venv's front end (`venv`): its uv when there is one,
+    pointed at this venv's Python, otherwise this venv's own pip.
     """
     webui_venv = GLQ_HOME / "venv-webui"
     print("\n== Open WebUI (separate venv — it pins transformers==5.5.4, which would "
@@ -258,7 +333,8 @@ def _install_open_webui(run: Runner) -> Path | None:
               f"{sys.version_info.major}.{sys.version_info.minor}")
         return None
     run([sys.executable, "-m", "venv", str(webui_venv)])
-    run([_venv_bin(webui_venv, "pip"), "install", "--upgrade", "open-webui"])
+    run(pipcmd.install_cmd(venv if venv is not None else GLQ_HOME / "venv", ["open-webui"],
+                           upgrade=True, target=webui_venv))
     return webui_venv
 
 
@@ -788,7 +864,7 @@ def main(argv=None) -> int:
     if "switchyard" in components:
         _install_switchyard(run)
     if args.chat == "openwebui":
-        _install_open_webui(run)
+        _install_open_webui(run, venv)
 
     base_url = f"http://127.0.0.1:{args.port}/v1"
     # Per-command defaults: glq-code prefers a fitting Qwen (tool markup its own template

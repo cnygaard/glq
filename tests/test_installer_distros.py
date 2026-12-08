@@ -347,7 +347,13 @@ echo "===D install as non-root (core + vllm)"
 # on this branch passes. Measured — 0.8.5 shipped a broken kernel build precisely because
 # the only end-to-end check ran against 0.8.4.
 cp -a /glq /home/tester/src && chown -R tester:tester /home/tester/src
+# uv's cache is shared between legs like pip's, one per uid: install.sh runs under umask 077,
+# so the cache is private to whoever created it, and `tester` is uid 1001 on ubuntu:24.04
+# (its image has an `ubuntu` user at 1000) and 1000 elsewhere. pip turns an unwritable cache
+# off with a warning; uv stops with an error. UV_LINK_MODE=copy because the cache is a bind
+# mount and the venv is not, so uv cannot hardlink and would warn on every install.
 su tester -c 'GLQ_HOME=$HOME/.glq PIP_CACHE_DIR=/pipcache HF_HOME=/hf \
+    UV_CACHE_DIR=/pipcache/uv-$(id -u) UV_LINK_MODE=copy \
     bash /glq/install.sh --yes --components core,vllm __GLQ_SOURCE_FLAG__' \
     >/tmp/install.log 2>&1
 echo "D_EXIT=$?"
