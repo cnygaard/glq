@@ -43,7 +43,7 @@ def test_serving_pins_transformers_exactly():
     from a ceiling that outlived its cause. An exact pin is the version actually measured."""
     flat = _pip_commands(("core", "vllm"))
     assert "transformers" in flat, f"transformers is left to pip's resolver:\n{flat}"
-    assert "==5.22.2" in flat, f"transformers is not pinned exactly:\n{flat}"
+    assert "==5.25.1" in flat, f"transformers is not pinned exactly:\n{flat}"
 
 
 def _tf_pin(flat):
@@ -54,13 +54,13 @@ def _tf_pin(flat):
 
 
 def test_the_transformers_pin_fits_the_vllm_pin():
-    """vLLM 0.34.0 declares `transformers>=5.16.1,<5.23.0` (0.33.0: `<5.21.0`, 0.32.0:
-    `<5.20.0`); a pin outside that range makes the installer's one resolve impossible."""
+    """vLLM 0.35.0 declares `transformers>=5.16.1,<5.26.0` (0.34.0: `<5.23.0`, 0.33.0:
+    `<5.21.0`); a pin outside that range makes the installer's one resolve impossible."""
     from packaging.version import Version
-    assert _vllm_pin(_pip_commands(("core", "vllm"))) == (0, 34, 0), \
+    assert _vllm_pin(_pip_commands(("core", "vllm"))) == (0, 35, 0), \
         "the vLLM pin moved: re-read its transformers range before trusting this test"
     v = Version(_tf_pin(_pip_commands(("core", "vllm"))))
-    assert Version("5.16.1") <= v < Version("5.23.0"), v
+    assert Version("5.16.1") <= v < Version("5.26.0"), v
 
 
 def test_the_pin_can_serve_super_vl():
@@ -244,7 +244,7 @@ def test_cpu_install_never_names_bare_vllm(monkeypatch):
 def test_cpu_install_keeps_the_transformers_pin(monkeypatch):
     """The transformers pin is model-bound, not device-bound — it applies equally on CPU."""
     flat = _pip_commands_cpu(("core", "vllm"), monkeypatch)
-    assert "transformers==5.22.2" in flat, flat
+    assert "transformers==5.25.1" in flat, flat
 
 
 def test_default_device_argv_is_unchanged():

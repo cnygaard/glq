@@ -478,8 +478,9 @@ def _with_draft_kv(cost, draft_per_token) -> tuple[int, int]:
 
 
 #: Smallest card on which vLLM's API server prefills 8,192 tokens a step rather than 2,048
-#: (vLLM 0.33.0 `EngineArgs.get_batch_defaults`, unchanged in 0.34.0; A100 and GB10 stay on
-#: 2,048, which only leaves them on the envelope here). The step sets the activation peak:
+#: (vLLM 0.33.0 `EngineArgs.get_batch_defaults`, unchanged in 0.34.0 and 0.35.0; A100 and
+#: GB10 stay on 2,048, which only leaves them on the envelope here). The step sets the
+#: activation peak:
 #: Arete-27B 4 bpw measured 2.50 GiB at 2,048 and 5.08 at 8,192.
 _LARGE_STEP_VRAM_BYTES = 70 * 1024**3
 

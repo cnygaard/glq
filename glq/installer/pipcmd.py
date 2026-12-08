@@ -153,9 +153,10 @@ def install_cmd(venv, specs, *, upgrade: bool = False, extra_args=(), target=Non
     return cmd + specs + extra_args
 
 
-#: The options FlashInfer's kernel installer puts on its pip command (FlashInfer 0.7.3,
-#: `_build_pip_install_cmd`), besides --upgrade. Anything else means that installer changed,
-#: and its plan is not translated: vLLM's own command runs it with pip instead.
+#: The options FlashInfer's kernel installer puts on its pip command (FlashInfer 0.7.3 and
+#: 0.7.6.post1, `_build_pip_install_cmd`), besides --upgrade. Anything else means that
+#: installer changed, and its plan is not translated: vLLM's own command runs it with pip
+#: instead.
 _FLASHINFER_FLAGS = ("--no-deps", "--pre")
 _FLASHINFER_VALUE_OPTIONS = ("--index-url",)
 

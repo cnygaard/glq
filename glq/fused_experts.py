@@ -497,9 +497,20 @@ class E8RHTFusedExperts(nn.Module):
 #: cannot be built at all. The text-only `NemotronHForCausalLM` has been native far longer and
 #: does not inherit that floor.
 #:
-#: Ceiling: the installer pins 5.22.2, the newest release vLLM 0.34.0 accepts
-#: (`transformers<5.23.0`), and nothing at or above 5.23.0 was validated here. A model that
-#: loads and generates quietly wrong text is worse than one that refuses.
+#: Ceiling: the installer pins 5.25.1, the version vLLM 0.35.0's CI runs (its own range is
+#: `<5.26.0`), and nothing at or above 5.26.0 was validated here. A model that loads and
+#: generates quietly wrong text is worse than one that refuses.
+#:
+#: Between 5.22.2 and 5.25.1, read from the two wheels (NemotronH is identical in 5.25.0):
+#: `NemotronHExperts.forward` now accumulates in the hidden states' dtype instead of the
+#: routing weights' (fp32), and skips an index equal to `num_experts`. Neither reaches
+#: `E8RHTFusedExperts`: its fallback still accumulates in the routing weights' dtype, as the
+#: 5.22.2 reference did, and NemotronH's top-k router only returns indices below
+#: `num_experts`. The router's weight is now held in fp32 (`gate.weight` joined
+#: `_keep_in_fp32_modules_strict`); the router already did its matmul in fp32. The Mamba mixer
+#: was reorganised around new `causal_conv1d_forward` / `mamba2_scan_forward` helpers, and
+#: `past_key_values` became `cache` (deprecated until 5.40). The experts' module path and
+#: forward signature that `_replace_nemotron_h_experts` relies on are unchanged.
 #:
 #: Between 5.19.0 (validated through glq 0.8.40) and 5.22.2, read from the two wheels:
 #: 5.21.0 gave the NemotronH config a tensor-parallel and an expert-parallel plan (#48780),
@@ -511,8 +522,8 @@ class E8RHTFusedExperts(nn.Module):
 #: copies `_attn_implementation` into its text config by hand; the base `PreTrainedConfig`
 #: setter for it passes the value to every sub-config.
 _TF_OMNI_FLOOR = "5.18.0"
-_TF_CEILING = "5.23.0"
-_TF_TESTED = "5.22.2"
+_TF_CEILING = "5.26.0"
+_TF_TESTED = "5.25.1"
 
 
 def _require_tested_transformers(version: str | None = None, *, omni: bool = False) -> None:
