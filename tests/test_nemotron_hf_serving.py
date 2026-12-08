@@ -285,17 +285,18 @@ def test_the_replacement_still_no_ops_without_experts():
 
 
 def test_the_tested_window_refuses_versions_nobody_validated():
-    """vLLM 0.34.0 caps transformers below 5.23.0, so nothing from 5.23.0 on was validated
-    here. A model that loads with quietly wrong output is worse than one that refuses, so
-    this raises, and the message names the version that was validated."""
+    """Nothing from transformers 5.26.0 on was validated here (vLLM 0.35.0 caps it below
+    5.26.0; the installer pins 5.25.1). A model that loads with quietly wrong output is worse
+    than one that refuses, so this raises, and the message names the version that was
+    validated."""
     from glq.fused_experts import _require_tested_transformers
 
-    for bad in ("5.23.0", "5.24.1", "5.26.0"):
+    for bad in ("5.26.0", "5.27.0"):
         with pytest.raises(RuntimeError) as exc:
             _require_tested_transformers(bad)
-        assert "5.22.2" in str(exc.value), str(exc.value)
+        assert "5.25.1" in str(exc.value), str(exc.value)
 
-    for ok in ("5.18.0", "5.19.0", "5.22.2"):
+    for ok in ("5.18.0", "5.19.0", "5.22.2", "5.25.1"):
         _require_tested_transformers(ok)
 
 

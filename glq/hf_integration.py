@@ -820,7 +820,8 @@ class GLQQuantizer(HfQuantizer):
 
         # Quantized KV cache: attach a factory so callers can build
         # fresh cache instances via ``cache = model._glq_kv_cache_factory()``
-        # and pass them to ``model.generate(past_key_values=cache, ...)``.
+        # and pass them to ``model.generate(cache=cache, ...)`` (``past_key_values=``
+        # before transformers 5.25).
         #
         # Activation conditions:
         #   - kv_cache_bits == 8 (legacy INT8 declaration), OR

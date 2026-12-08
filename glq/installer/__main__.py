@@ -67,12 +67,15 @@ class Runner:
 #: Super-VL serve needed a 5.19.0 overlay, which is how it was measured (glq 0.8.33, vLLM
 #: 0.32.0, `benchmarks/supervl3_spec_24gb/`). 5.19.0 stayed through vLLM 0.33.0 (`<5.21.0`).
 #:
-#: 5.22.2 (2026-11-06) is the newest release inside vLLM 0.34.0's
-#: `transformers>=5.16.1,<5.23.0`. It is also the version glq's NemotronH support is
-#: validated on (`fused_experts._TF_TESTED`). An exact pin rather than a floor: "resolve the
-#: newest" is the documented failure mode above, so this needs bumping deliberately, with
-#: the serving gate re-run, rather than drifting on its own.
-GEMMA4_TRANSFORMERS = "transformers==5.22.2"
+#: 5.22.2 (2026-11-06) was the newest release inside vLLM 0.34.0's
+#: `transformers>=5.16.1,<5.23.0`. 5.25.1 (2026-12-02) is the version vLLM 0.35.0's CI runs,
+#: inside its `<5.26.0`, and the one glq's NemotronH support is validated on
+#: (`fused_experts._TF_TESTED`). 5.25.0 renamed the `past_key_values` argument to `cache` in
+#: 529 model files and in `generate` (the old name warns until 5.40); glq passes the cache
+#: under whichever name the model takes (`cuda_graph.cache_kwarg`). An exact pin rather than a
+#: floor: "resolve the newest" is the documented failure mode above, so this needs bumping
+#: deliberately, with the serving gate re-run, rather than drifting on its own.
+GEMMA4_TRANSFORMERS = "transformers==5.25.1"
 
 #: Pinned exactly for the same reason. vLLM 0.33.0 (2026-11-02) raised its floor to
 #: `pillow>=13.0.0`, and every gradio from 6.31.0 back to 3.37 caps `pillow<13`. With a bare
@@ -83,10 +86,15 @@ GEMMA4_TRANSFORMERS = "transformers==5.22.2"
 #: 0.34.0 (2026-11-16) keeps `pillow>=13.0.0` and `torch==2.14.0`, and moves to
 #: `flashinfer-python==0.7.3` and `transformers>=5.16.1,<5.23.0`; it still pulls
 #: `humming-kernels[cu13]==0.1.19` (see the toolchain repin below). glq 0.8.34's Super-VL
-#: DSpark results were measured on 0.32.0, and releases 0.8.35-0.8.40 shipped on 0.33.0.
-#: Both declare `requires_python <3.15`, which install.sh enforces. The CPU path installs a
-#: GitHub-release wheel instead (`cpu_wheel.py`).
-VLLM = "vllm==0.34.0"
+#: DSpark results were measured on 0.32.0, releases 0.8.35-0.8.40 shipped on 0.33.0 and
+#: 0.8.41 on 0.34.0.
+#:
+#: 0.35.0 (2026-12-08) keeps `torch==2.14.0` and `pillow>=13.0.0`, and moves to
+#: `flashinfer-python==0.7.6.post1`, `humming-kernels[cu13]==0.1.20` and
+#: `transformers>=5.16.1,<5.26.0`. torch staying at 2.14.0 keeps its CUDA at 13.0, so the
+#: toolchain repin below is unchanged. All four declare `requires_python <3.15`, which
+#: install.sh enforces. The CPU path installs a GitHub-release wheel instead (`cpu_wheel.py`).
+VLLM = "vllm==0.35.0"
 
 #: The `chat` extra's own spec in pyproject.toml. A bare `gradio` is what let pip settle on
 #: 3.36.1 above; with the floor, a conflict has to move vLLM or fail. 6.32.0 rather than 6:
@@ -268,8 +276,9 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
         # kernels need it to match torch's CUDA. install.sh pins nvcc and the CCCL headers to
         # torch's `cuda-toolkit` before handing over, and then the vLLM install undoes it —
         # vLLM 0.32.0 requires `humming-kernels[cu13]` (0.33.0 still pulls humming-kernels,
-        # 0.1.19 in the 2026-11-12 resolve; 0.34.0 pins `humming-kernels[cu13]==0.1.19`),
-        # which asks for `nvidia-cuda-nvcc` and `nvidia-cuda-cccl` with no version.
+        # 0.1.19 in the 2026-11-12 resolve; 0.34.0 pins `humming-kernels[cu13]==0.1.19`,
+        # 0.35.0 `==0.1.20`), which asks for `nvidia-cuda-nvcc` and `nvidia-cuda-cccl` with
+        # no version.
         # Measured 2026-10-28: nvcc and CCCL 13.2.86 beside torch's CUDA 13.0 runtime
         # headers, which CCCL's `cuda_toolkit.h` refuses ("CUDA compiler and CUDA toolkit
         # headers are incompatible") on any file that includes torch, so no kernel could

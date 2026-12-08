@@ -2336,7 +2336,8 @@ def _build_forward_kwargs(profile, h, rotary_emb, layer_idx=None, cfg=None,
                                           layer_type=layer_type),
             shared_kv_states=shared_kv,
             per_layer_input=ple,
-            past_key_values=None,
+            # No cache keyword: the layer defaults it to None under either name, and
+            # transformers 5.25 (`cache`) warns on the old `past_key_values` even as None.
         )
 
     position_ids = cache_position.unsqueeze(0)

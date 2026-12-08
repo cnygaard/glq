@@ -35,7 +35,9 @@ Usage:
     cache = GLQQuantizedCache(model.config, quant_method="e8_relaxed",
                               bpw_map=bpw_map)
 
-    output = model.generate(**inputs, past_key_values=cache)
+    # transformers 5.25+ takes the cache as ``cache=``; earlier releases as
+    # ``past_key_values=``, which 5.25+ still accepts with a FutureWarning.
+    output = model.generate(**inputs, cache=cache)
 """
 
 import torch
@@ -205,7 +207,8 @@ def attach_kv_cache(model, *, quant_method: str = "int8", n_stages: int = 1,
         from glq.kv_cache import attach_kv_cache
         attach_kv_cache(model, quant_method="e8_relaxed", n_stages=2)
         cache = model._glq_kv_cache_factory()
-        out = model.generate(**inputs, past_key_values=cache, max_new_tokens=50)
+        # ``cache=`` on transformers 5.25+, ``past_key_values=`` before it
+        out = model.generate(**inputs, cache=cache, max_new_tokens=50)
 
     Args:
         model: A HuggingFace ``PreTrainedModel`` (any architecture).

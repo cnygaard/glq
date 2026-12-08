@@ -54,7 +54,7 @@ MIN_FREE_GB=25
 # build there dies with "unsupported GNU version" on every .cu file.
 MAX_NVCC_GCC=15
 
-# The Pythons the serving stack installs on. vLLM 0.32.0, 0.33.0 and 0.34.0 all declare
+# The Pythons the serving stack installs on. vLLM 0.32.0 through 0.35.0 all declare
 # `requires_python <3.15`, torch 2.13/2.14 publish wheels up to cp314, and glq's prebuilt
 # wheels cover cp312-cp314. fedora:45's python3 is 3.15.2, and taking it (this script used to
 # accept any python3 >= 3.12) gave a venv vLLM would not install into and a kernel with no
