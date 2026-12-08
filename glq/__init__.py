@@ -4,7 +4,7 @@ E8 lattice shell codebook + Randomized Hadamard Transform (RHT)
 for 2-bit post-training quantization of LLM weights.
 """
 
-__version__ = "0.8.41"
+__version__ = "0.8.42"
 
 from .codebook import E8ShellCodebook
 from .hadamard import fast_hadamard_transform
