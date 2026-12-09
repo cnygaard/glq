@@ -53,6 +53,14 @@ compass_artifact_*
 # (a bare `docs/` would hide them from git entirely — and from `git clean -xfd`).
 docs/*
 !docs/trellis-3inst.md
+!docs/install.md
+!docs/glq-code.md
+!docs/switchyard.md
+!docs/moe-offload.md
+!docs/speculative-decoding.md
+!docs/docker.md
+!docs/benchmarks.md
+!docs/internals.md
 
 # Shape manifests of models whose licence keeps them out of this GPL-3.0 repo
 # (tests/models/README.md, "Kept out of git"). Recorded locally; their tests skip without them.
