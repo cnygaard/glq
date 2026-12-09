@@ -71,6 +71,24 @@ checkpoint does not load in HF transformers; quality measured via vLLM (AIME row
 load/compile overhead and the low-concurrency straggler tail compress the steady-state
 speed ratios (3.1× at c=32 becomes 1.6× on the real job).</sub>
 
+Where GLQ speed stands after v0.7.1 (measured, SmolLM3-3B on an RTX PRO 6000, vLLM 0.25):
+**single-stream (B=1) trellis-3INST decode is at bf16 parity** — 176 vs 180 tok/s — while
+using a third of the weight memory. At batch, bf16 still leads (2,423 vs 4,887 tok/s at
+concurrency 32) — the batched GEMM is the remaining gap, though v0.8.14 narrowed it: a
+parallel-column reduce in the batched kernel is worth −26–29% kernel time at B=16–64
+(RTX PRO 6000, 27B shapes; −12–21% on an L4) and +11.8% serving throughput at
+concurrency 32 (Qwen3.8-27B-3bpw, same box/workload), bit-identical outputs. On a
+bandwidth-starved L4 the compressed batched kernel now beats cuBLAS-on-dense through
+B=32. The shell/e8p codebooks decode
+slower than trellis; their draw is the 2–8 bpw range and mixed precision. A
+weight-quantization method's headline win remains **footprint** — the freed VRAM as KV /
+longer-context headroom, and fitting models bf16 can't — but at 4 bpw trellis the
+single-user speed cost of that footprint is now ~zero on the hardware we measured.
+
+That parity is specific to that 3B on that card. On the larger gemma-4 26B-A4B MoE, on the
+same GPU type with vLLM 0.27.1, GLQ 4 bpw decoded 88.4 tok/s at B=1 against bf16's 131.4
+(the [model card](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw)).
+
 ## Quality & footprint
 
 ### SmolLM3-3B at matched 4.5 bpw vs GPTQ
@@ -141,6 +159,5 @@ ahead/tied on AIME-2024 for the 31B and 26B-A4B. †At n=30 the 12B AIME-2024 ga
 16.5 GiB fits one 24–32 GB card where bf16 (~58 GiB) needs three. See each model card
 for the full paired tables, thinking budgets, and caveats.
 
-For decode speed vs bf16 on the current stack, see
-[How GLQ compares](../README.md#how-glq-compares) — single-stream trellis-3INST at bf16
-parity, bf16 ahead at batch (measured numbers there).
+For decode speed against bf16 and NVFP4 on a current build, see
+[How GLQ compares](../README.md#how-glq-compares).

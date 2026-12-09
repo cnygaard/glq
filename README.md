@@ -1,110 +1,68 @@
 # GLQ — fit larger LLMs on smaller GPUs
 
-**Lattice and trellis-coded post-training quantization** for LLM weights: **2–8 bits/weight**,
-served on **vLLM · HuggingFace Transformers**, with **deterministic**
-fused CUDA kernels. Validated
-from 24 GB 3090-class GPUs (A10G, sm_86) to a 96 GB RTX PRO 6000 Blackwell
-(sm_120).
-
-The recommended codebook is **trellis-coded quantization** (QTIP-derived TCQ, `--codebook
-trellis`, since v0.7): it reaches an effective quantization dimension of 256 with a
-lookup-free decode, which is why it wins where the bits are scarcest — 2 bpw on SmolLM3-3B
-gives PPL **11.94** against **13.79** for the lattice path (bf16 9.12). It takes uniform
-integer bit-rates, 2–8.
-
-The **E8 lattice** codebooks — each group of 8 weights as a 16-bit index into a
-65,536-entry codebook — remain, and not only for the checkpoints published before v0.7:
-they are what fractional and per-layer mixed bit-rates run on, which trellis refuses.
-
-Both share the rest of the pipeline. A Randomized Hadamard Transform makes the weights
-incoherent
-so Euclidean nearest-neighbour rounding is near-optimal under the Hessian-weighted
-proxy loss, and a fused CUDA kernel matmuls **directly against the compressed
-indices** — on the GPU serving path the dense weight is never materialized, so
-GPU memory drops with the compression ratio (CPU inference and a few
-architecture fallbacks dequantize instead).
-
-**What you get**
-- **NEW in v0.7 — trellis (TCQ) codebook**: single-stream decode at **bf16 speed**
-  (176 vs 180 tok/s, SmolLM3-3B 4 bpw vs bf16, RTX PRO 6000 / vLLM) in a **third of the
-  memory**, and good quality at 2–3 bpw. See
-  [Trellis codebook](docs/internals.md#trellis-codebook---codebook-trellis--qtip-derived-tcq).
-- **2–8 bpw**, **no group-size constraint**, optional **per-layer mixed precision**.
-- **Serve anywhere** — a vLLM plugin (weight + MoE + embedding) and an
-  HF Transformers integration — `pip install 'glq[vllm]'` or `'glq[hf]'`, load, run.
-- **Small footprint** — smallest of the ~4-bit quantizers we measured (vs AWQ /
-  NVFP4 on a 26B); a 31B fits ≈16.5 GiB at 5 bpw where bf16 needs ≈58 GiB, with
-  quality within noise of bf16 on our paired reasoning evals.
-- **Deterministic kernels** — bit-identical logits across runs (reproducible
-  lm-eval scoring / on-policy RL rollouts).
-
-**Pick your path** → [run a model](#run-a-pre-quantized-model) ·
-[fit a bigger model on your card](#available-pre-quantized-checkpoints) ·
-[quantize your own](#quantize-your-own-model) ·
-[how GLQ compares](#how-glq-compares) · serve with
-[vLLM](#docker-image-nvidia-gpu) ·
-[how it works](#how-it-works)
-
-## System requirements
-
-**Linux x86_64.** An NVIDIA GPU is the fast path; since 0.8.16 a CPU-only machine is
-also supported — the installer detects the hardware and sets up the matching vLLM
-backend automatically.
-
-- **GPU (recommended)**: NVIDIA Ampere-class or newer (`sm_86+`). Developed for 24–32 GB
-  cards (3090 / 4080 / 4090 / L4 / L40S); validated live on an Ada L4 (`sm_89`) and an
-  RTX PRO 6000 Blackwell (`sm_120`). A recent NVIDIA driver is required; a CUDA
-  *toolkit* is not — `pip install glq` ships prebuilt kernels (CPython 3.12–3.14,
-  x86_64), and `nvcc` is only needed for the from-source fallback (and for FlashInfer's
-  sampler JIT on Blackwell — without it `glq-chat` falls back to vLLM's built-in sampler).
-- **CPU-only**: supported; see [docs/install.md](docs/install.md#cpu-only-machines).
-
-- **Distros**: GLQ has only been tested end-to-end on **Ubuntu**. The installer's
-  pre-flight is additionally exercised (Docker + GPU) on Ubuntu 24.04/26.04, Debian 13,
-  Fedora 43/44, AlmaLinux 9, Arch and openSUSE Tumbleweed
-  (`tests/test_installer_distros.py`), so other distros are expected to install and run.
-- **Windows**: no native support (no Windows wheels, and vLLM is Linux-only). WSL2 with
-  the NVIDIA CUDA driver should work in principle — untested.
-- **macOS**: not supported. There is no CUDA on Apple hardware, and Docker Desktop on
-  macOS cannot pass through an NVIDIA GPU, so a container does not help.
-- **Python**: 3.12–3.14 (the installer creates its own venv).
-
-## Quickstart
-
-### Installer command (venv, glq, vLLM, chat UI, optional pi agent)
+**Post-training quantization for LLM weights at 2–8 bits/weight**, trellis-coded and
+E8-lattice codebooks, plus the serving tools around it: a vLLM plugin; `glq-code` and
+`glq-chat`, which size a vLLM server to your card and run a coding agent or a chat UI on it;
+and MoE expert offload with a routing-aware expert cache in VRAM. Linux and NVIDIA GPUs,
+built for 24–32 GB cards, with a CPU fallback.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash
 ```
 
-Or preselect components — `bash -s --` is how arguments reach a piped script. With
-the quantize deps, for making your own checkpoints:
+## Highlights
+
+- **A 27B in 16.58 GiB that scores like bf16 on AIME.**
+  [Arete-27B 4 bpw](https://huggingface.co/xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw) scored
+  AIME-2026 avg@8 93.75% against bf16's 93.33% (50.13 GiB), a tie: paired 95% CI −1.4 to
+  +2.3 points (RTX PRO 6000, vLLM 0.32.0, 32k reasoning budget). → [Quality](#quality)
+- **MoE models bigger than the card.** The experts live in host RAM, and GLQ keeps the ones
+  the router keeps choosing in a VRAM cache. Nemotron 3.5 Super-VL-120B-A12B at 3 bpw, on a
+  24 GB-class budget, decodes 20.83 tok/s with the cache against 9.66 tok/s with vLLM's
+  expert offload alone, and fits its full 1,048,576-token window (RTX PRO 4500 capped with
+  `--gpu-mem 0.70`, PCIe 5, vLLM 0.32.0, B=1; long prompts are slow to prefill).
+  → [Models bigger than your card](#models-bigger-than-your-card)
+- **`glq-code`: a coding agent in one command.** It starts a vLLM server planned for your
+  card (weights, the context window's KV cache, expert offload), runs the pi coding agent
+  against it, and frees the GPU when you quit. A model too big for the machine is refused
+  before the download.
+  → [Coding agent](#coding-agent-glq-code)
+- **Switchyard: local first, a hosted model when needed.** `glq-code --switchyard` puts
+  NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) router between pi and two
+  models. Your GLQ model answers first; an answer rated probably wrong, or a stuck turn, goes
+  to an [OpenRouter](https://openrouter.ai/models) model you choose.
+  → [Switchyard](#switchyard-local-first-hosted-when-needed)
+- **Speculative decoding.** `--dspark` (DSpark drafters for Nemotron 3.5 Super-VL and
+  Kolibri 1) and `--mtp`. Super-VL with 4 draft tokens on a 24 GB-class budget: 1.56× decode
+  per request on coding prompts. → [Speculative decoding](#speculative-decoding)
+- **`glq-chat`**: the same server planning behind a Gradio chat UI.
+- **CPU-only machines**: trellis checkpoints, dense or MoE, on vLLM's CPU backend with GLQ's
+  own kernels, at single-digit tok/s. → [docs/install.md](docs/install.md#cpu-only-machines)
+- **The quantizer**: 2–8 bpw with no group-size constraint, per-layer mixed precision on the
+  E8 codebooks, per-layer resume (local or S3), and bit-exact deterministic kernels.
+  → [Quantize your own model](#quantize-your-own-model)
+
+Where a model already fits in VRAM, bf16 and NVFP4 decode faster than GLQ on a large
+Blackwell card (gemma-4 26B-A4B on an RTX PRO 6000: 88.4 tok/s at B=1 against 131.4 and
+153.9). GLQ's case is fitting the model, a longer context, or both.
+→ [How GLQ compares](#how-glq-compares)
+
+## Quickstart
+
+The installer creates a venv at `~/.glq/venv`, sizes the published checkpoints against your
+GPU, offers the ones that fit, and can start GLQ when it finishes. It runs as your user and
+never calls `sudo`. Afterwards:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,quantize
+glq-chat     # vLLM + a Gradio chat UI on http://localhost:7860
+glq-code     # vLLM + the pi coding agent (needs the picode component)
 ```
 
-Or with the pi coding agent (installs node via nvm; afterwards `glq-code` serves a
-tool-calling vLLM and runs pi against it):
+Choose components with `bash -s --`, which is how arguments reach a piped script:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,picode
 ```
-
-More on glq-code: [docs/glq-code.md](docs/glq-code.md).
-
-The pi adapter for Arete-27B: [docs/glq-code.md](docs/glq-code.md#the-pi-adapter-for-arete-27b).
-
-Switchyard: [docs/switchyard.md](docs/switchyard.md).
-
-CPU-only serving on a machine that has a GPU you don't want used (no flag needed on a
-machine without one — the installer detects it):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --cpu
-```
-
-Installer details: [docs/install.md](docs/install.md). The **components**:
 
 | Component | What it installs | Default |
 |---|---|:-:|
@@ -116,106 +74,181 @@ Installer details: [docs/install.md](docs/install.md). The **components**:
 | `bench` | the deps for `glq-bench` (`glq[bench]`) — `datasets` for the quality tasks, `pandas` for the decode sweep | opt-in |
 | `switchyard` | NVIDIA's Switchyard router for `glq-code --switchyard`, built from source with cargo (installs Rust through rustup when none is new enough) — needs `picode` | opt-in |
 
-Installer flags: [docs/install.md](docs/install.md).
+`--cpu` sets up the CPU backend on a machine whose GPU you don't want used; a machine without
+one is detected. Every flag, and how the installer behaves in a script:
+[docs/install.md](docs/install.md).
 
-How glq-chat sizes the server: [docs/glq-code.md](docs/glq-code.md#how-glq-chat-and-glq-code-size-the-server).
-
-It also publishes a public `https://….gradio.live` link by default, so the chat can be
+`glq-chat` publishes a public `https://….gradio.live` link by default, so the chat can be
 opened from a phone or another machine with no port forwarding. That link is
 **unauthenticated for as long as the chat runs — anyone holding it can use your GPU**;
 `--no-share` keeps everything on localhost.
 
-The rest of this section document the manual path.
-
-### Run a pre-quantized model
+### Serve with vLLM yourself
 
 ```bash
-pip install 'glq[hf]'   # glq + transformers + accelerate; requires PyTorch ≥ 2.0
+pip install 'glq[vllm]'
+vllm serve xv0y5ncu/gemma-4-E4B-it-GLQ-trellis-3inst-4bpw --quantization glq
+```
+
+> **Blackwell (sm_120 — RTX 5090, RTX PRO 6000):** vLLM's FlashInfer sampler ships no
+> prebuilt kernel for this architecture and compiles one at startup. Without the NVIDIA
+> CUDA Toolkit that build fails and stops the engine *before the first token* — GLQ's
+> own kernels are fine and load normally. Either install the toolkit, or run with
+> `VLLM_USE_FLASHINFER_SAMPLER=0`. `glq-chat` detects this and falls back on its own;
+> `vllm serve` and the `LLM(...)` API do not.
+
+### Transformers
+
+```bash
+pip install 'glq[hf]'   # glq + transformers + accelerate
 ```
 
 ```python
 import glq.hf_integration  # registers GLQ with transformers
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-model = AutoModelForCausalLM.from_pretrained(
-    "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-block-diagonal-4bpw",
-    device_map="auto",
-)
-tok = AutoTokenizer.from_pretrained("xv0y5ncu/SmolLM2-360M-Instruct-GLQ-block-diagonal-4bpw")
+mid = "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-4bpw"
+model = AutoModelForCausalLM.from_pretrained(mid, device_map="auto")
+tok = AutoTokenizer.from_pretrained(mid)
 print(tok.decode(model.generate(
     **tok("The capital of France is", return_tensors="pt").to(model.device),
     max_new_tokens=20,
 )[0], skip_special_tokens=True))
 ```
 
-`import glq.hf_integration` registers `quant_method="glq"` with HF
-Transformers; `from_pretrained` then swaps `nn.Linear` for `E8RHTLinear`
-and uses the fused CUDA C kernel on inference. CPU falls back to a
-naive dequantize-then-matmul.
+`import glq.hf_integration` registers `quant_method="glq"` with transformers, and
+`from_pretrained` swaps `nn.Linear` for GLQ's own layer. vLLM is the faster and better-tested
+path; the gemma-4 MoE checkpoints serve on vLLM only. Use transformers 5.x
+([why](docs/internals.md#transformers-compatibility)).
 
-Or serve the fastest GLQ checkpoint on vLLM (the trellis-3INST decode —
-single-stream speed at bf16 parity, 1.9 GiB of weights):
+## Pick a checkpoint
+
+The [**start-here** collection](https://huggingface.co/collections/xv0y5ncu/start-here-recommended-glq-checkpoints-6a69d719895179a9ede69119)
+is the curated list the installer and `glq-code` offer, in this order:
+
+| Repo | Base model | bpw | Weights loaded¹ | Note |
+|---|---|--:|--:|---|
+| [`Arete-27B-GLQ-trellis-3inst-4bpw`](https://huggingface.co/xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw) | Arete-27B (Qwen3.8-27B fine-tune) | 4 | 16.58 GiB | AIME-2026 avg@8 93.75% vs bf16 93.33% |
+| [`gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw`](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw) | Gemma-4-26B-A4B (MoE) | 4 | 14.4 GiB | AIME-2026 avg@8 86.25%, the same as NVFP4 at 18.2 GiB |
+| [`gemma-4-26B-A4B-it-GLQ-trellis-3inst-3bpw`](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-3bpw) | Gemma-4-26B-A4B (MoE) | 3 | 10.41 GiB | the 26B for 12–16 GB cards; AIME-2026 avg@8 82.08% |
+| [`Gemma-4-31B-it-GLQ-5.0bpw-mix3-8`](https://huggingface.co/xv0y5ncu/Gemma-4-31B-it-GLQ-5.0bpw-mix3-8) | Gemma-4-31B | 5.0 mix | 16.5 GiB | a 31B on one card (57.9 GiB in bf16) |
+| [`Gemma-4-12B-it-GLQ-5.0bpw`](https://huggingface.co/xv0y5ncu/Gemma-4-12B-it-GLQ-5.0bpw) | Gemma-4-12B | 5.0 mix | 6.9 GiB | mixed 3–8 bpw allocation |
+| [`gemma-4-E4B-it-GLQ-trellis-3inst-4bpw`](https://huggingface.co/xv0y5ncu/gemma-4-E4B-it-GLQ-trellis-3inst-4bpw) | Gemma-4-E4B (multimodal) | 4 | 6.58 GiB | for 8–12 GB cards |
+
+All six are Apache 2.0, like their base models. The quality figures, with their setups, are on
+each model card.
+
+**37 public checkpoints** on the [xv0y5ncu](https://huggingface.co/xv0y5ncu) org, in family
+collections: [Gemma-4](https://huggingface.co/collections/xv0y5ncu/gemma-4-glq-quantized-6a69d71c4710ceb216cde074)
+(E2B to 31B),
+[Nemotron 3.5](https://huggingface.co/collections/xv0y5ncu/nemotron-35-glq-quantized-6ae27914915e479765fc3107)
+(Lightning-30B-A3B and Super-VL-120B-A12B, 3 and 4 bpw),
+[Arete](https://huggingface.co/collections/xv0y5ncu/arete-glq-quantized-6aef0827e596cb299655f7a1)
+(27B, 3–6 bpw),
+[Kolibri 1](https://huggingface.co/collections/xv0y5ncu/kolibri-1-glq-quantized-6add191e52c4f6180e03c269),
+[Clef](https://huggingface.co/collections/xv0y5ncu/clef-glq-quantized-6b1486703def749c9bd4a19f)
+(the clef-flash decision model, Switchyard's rater),
+[SmolLM2 / SmolLM3](https://huggingface.co/collections/xv0y5ncu/smollm2-smollm3-glq-quantized-6a69d71f167a61761062b025)
+and the [bit-width sweeps](https://huggingface.co/collections/xv0y5ncu/bit-width-sweeps-quality-vs-footprint-6a69d72076f9b4288e84effe).
+Measured speed and quality per GPU: [LEADERBOARD.md](LEADERBOARD.md).
+
+<sub>¹ Resident weight memory after load (vLLM's `Model loading took … GiB`), the figure that
+decides whether a model fits a card. The KV cache comes on top.</sub>
+
+## Coding agent: glq-code
 
 ```bash
-pip install 'glq[vllm]'   # glq ≥ 0.7.0 (trellis kernel storage layout)
-vllm serve xv0y5ncu/SmolLM3-3B-trellis-3inst-4bpw-kernel --quantization glq
+glq-code                                               # pick a model sized for this machine
+glq-code --model xv0y5ncu/Arete-27B-GLQ-trellis-3inst-4bpw
+glq-code --max-model-len 65536 -- --continue           # glq-code's flags, then pi's
 ```
 
-> **Blackwell (sm_120 — RTX 5090, RTX PRO 6000):** vLLM's FlashInfer sampler ships no
-> prebuilt kernel for this architecture and compiles one at startup. Without the NVIDIA
-> CUDA Toolkit that build fails and takes the engine down *before the first token* — GLQ's
-> own kernels are fine and load normally. Either install the toolkit, or run with
-> `VLLM_USE_FLASHINFER_SAMPLER=0`. `glq-chat` detects this and falls back on its own;
-> `vllm serve` and the `LLM(...)` API do not.
+`glq-code` picks the context window from what the card can afford, in tiers from 8,192 to
+262,144 tokens, and sizes vLLM's KV cache to hold it at one stream. For gemma-4 26B-A4B at
+4 bpw the planner chooses 65,536 tokens on a 24 GB card and the full 262,144 on a 96 GB card.
+The fit check prices the weights, the KV floor, the expert cache and the pinned host RAM
+before anything downloads; `--force` overrides it. Everything after `--` goes to pi
+unchanged. The model picker, the planner and the opt-in pi adapter for Arete-27B:
+[docs/glq-code.md](docs/glq-code.md).
 
-### Available pre-quantized checkpoints
+### Switchyard: local first, hosted when needed
 
-The table mirrors the live [**start-here** collection](https://huggingface.co/collections/xv0y5ncu/start-here-recommended-glq-checkpoints)
-— the same curated list `glq-setup --list` and the installer picker read — in its order,
-plus one downloads-earned extra at the end. Everything is on the
-[**`xv0y5ncu`** HF org](https://huggingface.co/xv0y5ncu).
+```bash
+curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash -s -- --components core,vllm,chat,picode,switchyard
+read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY   # read, so it stays out of shell history
+glq-code --switchyard --switchyard-model <openrouter-id>
+```
 
-| Repo | Base model | bpw | License | Footprint¹ | Best for |
-|---|---|---|--:|--:|---|
-| [`SmolLM3-3B-trellis-3inst-4bpw-kernel`](https://huggingface.co/xv0y5ncu/SmolLM3-3B-trellis-3inst-4bpw-kernel) | SmolLM3-3B | 4.0 trellis | Apache 2.0 | 1.9 GiB | **flagship / fastest GLQ decode** — single-stream at bf16 parity |
-| [`gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw`](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw) | Gemma-4-26B-A4B (MoE) | 4.0 trellis | Apache 2.0 | 14.4 GiB | best quality-per-GB (MoE) |
-| [`gemma-4-26B-A4B-it-GLQ-trellis-3inst-3bpw`](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-3bpw) | Gemma-4-26B-A4B (MoE) | 3.0 trellis | Apache 2.0 | 11.9 GiB | the 26B for 12–16 GB cards — AIME-2026 avg@8 82.1% vs 86.25% at 4 bpw |
-| [`Gemma-4-31B-it-GLQ-5.0bpw-mix3-8`](https://huggingface.co/xv0y5ncu/Gemma-4-31B-it-GLQ-5.0bpw-mix3-8) | Gemma-4-31B | 5.0 mix | Apache 2.0 | 16.5 GiB | a 31B on **one** 24–32 GB card (vs 57.9 GiB bf16) |
-| [`Gemma-4-12B-it-GLQ-5.0bpw`](https://huggingface.co/xv0y5ncu/Gemma-4-12B-it-GLQ-5.0bpw) | Gemma-4-12B | 5.0 mix | Apache 2.0 | 6.9 GiB | 12B, mixed 3–8 bpw allocation |
-| [`gemma-4-E4B-it-GLQ-trellis-3inst-4bpw`](https://huggingface.co/xv0y5ncu/gemma-4-E4B-it-GLQ-trellis-3inst-4bpw) | Gemma-4-E4B (8B, multimodal) | 4.0 trellis | Apache 2.0 | 6.58 GiB | a capable model on an 8–12 GB card |
-| [`SmolLM3-3B-GLQ-block-diagonal-3.5bpw`](https://huggingface.co/xv0y5ncu/SmolLM3-3B-GLQ-block-diagonal-3.5bpw) | SmolLM3-3B | 3.5 mix | Apache 2.0 | 1.8 GiB | fractional-bpw example; small + fast |
-| [`SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw`](https://huggingface.co/xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw) | SmolLM2-360M | 6.0 trellis | Apache 2.0 | 0.31 GiB | near-lossless tiny — wikitext-2 PPL within +0.2% of bf16 |
-| [`SmolLM2-135M-Instruct-GLQ-block-diagonal-4bpw`](https://huggingface.co/xv0y5ncu/SmolLM2-135M-Instruct-GLQ-block-diagonal-4bpw) | SmolLM2-135M | 4.0 | Apache 2.0 | 0.1 GiB | smallest checkpoint; CI smoke tests |
-| [`Devstral-Small-2-24B-Instruct-GLQ-4bpw`](https://huggingface.co/xv0y5ncu/Devstral-Small-2-24B-Instruct-GLQ-4bpw) | Devstral-Small 24B | 4.0² | Apache 2.0 | ~20.5 GiB | coding / agentic (top-15 by downloads; not in start-here) |
+The local model always tries first. Its tool steps and thinking stream to pi as usual; its
+final answer is rated before pi sees it. An answer rated below the threshold, or a turn that
+is stuck, goes to the OpenRouter model, which then keeps the turn until your next message.
 
-**39 public checkpoints total** — the [HF org](https://huggingface.co/xv0y5ncu) also has
-trellis builds of the whole Gemma-4 family (E2B/E4B/12B/26B/31B at 4 bpw), SmolLM3-3B and
-SmolLM2-360M trellis ladders at 3–6 bpw, the Gemma-4 12B/31B/E4B family across
-**3–8 bpw** (incl. `e8p` variants), and
-[Nemotron 3.5](https://huggingface.co/collections/xv0y5ncu/nemotron-35-glq-quantized-6ae27914915e479765fc3107)
-Lightning-30B-A3B at 3 and 4 bpw (needs glq ≥ 0.8.32) and Super-VL-120B-A12B at 3 and 4 bpw
-(needs glq ≥ 0.8.33 and transformers ≥ 5.18; measured on 5.19.0). Per-model **quality** (MMLU-Pro / AIME, paired vs bf16) and **throughput** are in
-each model card and in [How GLQ compares](#how-glq-compares) and
-[Quality & footprint](docs/benchmarks.md#quality--footprint) below.
+- **Who rates:** on 24 GiB cards and smaller, the served model rates its own answers. On
+  larger cards, a GLQ build of Cloudflare's
+  [clef-flash](https://huggingface.co/Cloudflare/clef-flash) decision model rates them on a
+  second vLLM server, and glq-code plans the worker around it.
+- **Cost:** OpenRouter bills each request it answers, at that model's rates. A rating that
+  fails keeps the local answer, so a broken rater never sends work to OpenRouter.
+- **Your key** is read from the environment; glq-code writes it nowhere.
 
-<sub>¹ **Footprint** = resident weight memory after load (vLLM's `Model loading took … GiB`)
-— the figure that decides whether a model fits a 24/32 GB card. For current (block-diagonal)
-checkpoints it tracks the bpw budget — that is what lets a 31B fit one GPU.</sub>
+Review and judge modes, the rater, logs and measurements: [docs/switchyard.md](docs/switchyard.md).
 
-<sub>² Quantized before block-diagonal FHT became the quantizer default: power-of-2 FHT padding
-is stored as real bits, so the checkpoint holds more bits per weight than its nominal rate and
-the footprint is correspondingly larger than 4 bpw implies. The `-block-diagonal-` repos above
-are true-to-label re-quants.</sub>
+## Models bigger than your card
 
-### Serving models bigger than the card
+vLLM can keep weights in pinned host RAM and read them over PCIe. For an MoE, offloading only
+the experts keeps the cost low, because a token reads just the experts it is routed to:
 
-See [docs/moe-offload.md](docs/moe-offload.md).
+```bash
+vllm serve xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw --quantization glq \
+    --offload-backend uva --cpu-offload-gb 12 --cpu-offload-params experts \
+    --max-model-len 64000 --limit-mm-per-prompt '{"image": 0, "video": 0, "audio": 0}'
+```
 
-### Speculative decoding
+On an L4 (PCIe 4 x16, vLLM 0.30.0) that served the 26B MoE from 2.57 GiB of VRAM at
+11.74 tok/s, against 35.70 tok/s fully resident (13.32 GiB).
 
-See [docs/speculative-decoding.md](docs/speculative-decoding.md).
+GLQ then adds a **routing-aware expert cache**: a per-layer VRAM arena that keeps the experts
+the router keeps choosing, so a repeat is a local read instead of a PCIe transfer. `glq-chat`
+and `glq-code` turn it on whenever they offload experts. Super-VL-120B-A12B 3 bpw, every
+routed expert in host RAM, RTX PRO 4500 (PCIe 5) capped with `--gpu-mem 0.70` to a 24 GB-class
+budget, vLLM 0.32.0, B=1, 3 repeats
+([`benchmarks/supervl3_offload_24gb/`](benchmarks/supervl3_offload_24gb/README.md)):
 
-### Quantize your own model
+| arm | window | expert cache | weights in VRAM | decode tok/s |
+|---|--:|--:|--:|--:|
+| vLLM expert offload only | 8,192 | off | 4.72 GiB | 9.66 |
+| the same VRAM as resident experts instead | 8,192 | off | 12.13 GiB | 10.35 |
+| plus the GLQ expert cache | 8,192 | 7.95 GiB | 12.72 GiB | **20.83 (2.16×)** |
+| expert cache, the model's full window | 1,048,576 | 3.94 GiB | 8.80 GiB | **20.68** |
+
+The control row is what makes the point: the same VRAM spent on more resident experts buys
+7%, spent on the cache it buys 2.16×. Prefill is the cost of this setup: a 256,011-token
+prompt took 1,297 s to its first token. Quality under offload was not evaluated. Driving vLLM
+yourself, the cache is an environment variable (`GLQ_MOE_EXPERT_CACHE=<GiB>`); the details,
+the L4 measurements and the PLE-table offload: [docs/moe-offload.md](docs/moe-offload.md).
+
+## Speculative decoding
+
+`glq-chat` and `glq-code` take `--dspark` for a checkpoint with a known DSpark drafter, and
+`--mtp N` for one that carries an MTP head. Both are off unless you ask.
+
+| family | drafter | in VRAM | needs |
+|---|---|--:|---|
+| Nemotron 3.5 Super-VL | [`RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B.dspark`](https://huggingface.co/RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B.dspark) | 2.25 GiB | glq ≥ 0.8.34 |
+| Kolibri 1 | [`intuit/Kolibri-1-dspark`](https://huggingface.co/intuit/Kolibri-1-dspark) | 0.77 GiB | glq ≥ 0.8.35, and the `aleph-alpha-inference` plugin |
+
+```bash
+glq-code --model xv0y5ncu/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GLQ-trellis-3inst-3bpw --dspark
+```
+
+`--dspark` lets the planner choose the number of draft tokens that still fits beside the
+window and the expert cache; `--dspark N` asks for N. On Super-VL 3 bpw, on the RTX PRO 4500
+capped at 21.96 GiB (vLLM 0.32.0, AIPerf SPEED-Bench coding prompts, 10 requests, one
+stream): 31.50 tok/s per request with 4 draft tokens against 20.15 without, 1.56×. The
+deeper step costs KV cache, and output is not byte-identical with speculation on. More,
+including Kolibri 1: [docs/speculative-decoding.md](docs/speculative-decoding.md).
+
+## Quantize your own model
 
 ```bash
 pip install 'glq[quantize]'    # adds transformers, datasets, etc.
@@ -240,54 +273,28 @@ only load correctly this way), and useful for anything bigger than system RAM. D
 pass it for Llama/SmolLM-style models — the streaming loader does not support their
 profile — they load whole anyway.
 
-A realistic large-model run (this is how the published Qwen3.8-27B checkpoints were made):
+A large-model run, the recipe the published Arete-27B builds used:
 
 ```bash
-GLQ_TRELLIS_VARIANT=3inst glq-quantize \
-    --model Qwen/Qwen3.8-27B \
-    --output ./qwen38-27b-trellis-3inst-4bpw \
-    --codebook trellis --bpw 4 --nsamples 128 --streaming
+glq-quantize \
+    --model NousResearch/Arete-27B \
+    --output ./arete-27b-trellis-3inst-4bpw \
+    --bpw 4 --nsamples 128 --seqlen 2048 --streaming \
+    --resume --resume-bucket <your-private-s3-bucket>
 ```
+
+`--resume` checkpoints every layer as it finishes, locally and, with `--resume-bucket`, to a
+private S3 bucket, so a spot reclaim costs one layer rather than the run. `--expert-devices`
+spreads an MoE's routed experts over several identical GPUs.
 
 For **mixed-precision** allocation, run a two-pass flow: a profile
 pass writes a per-layer `bpw_allocation.json`, then a quantize pass
 applies it. See [`examples/quantize_mixed_precision.md`](examples/quantize_mixed_precision.md).
 
-**Trellis (TCQ) quantization** — the fastest-decoding GLQ format and the
-recommended pick from 2 bpw up:
-
-```bash
-GLQ_TRELLIS_VARIANT=3inst glq-quantize \
-    --model HuggingFaceTB/SmolLM3-3B \
-    --output ./smollm3-trellis-3inst-4bpw \
-    --codebook trellis --bpw 4 --nsamples 128
-```
-
-Always set `GLQ_TRELLIS_VARIANT=3inst` for new quantizations: the
-lookup-free 3INST decode is what the fused fast path is built for, and
-its quality measured equal-or-slightly-better than the legacy `hyb`
-lookup-table variant in our paired tests. (`hyb` remains the env default
-only for back-compat with existing hyb checkpoints.)
-
-Trellis constraints, per-layer embeddings and lookup-table heads: [docs/internals.md](docs/internals.md).
-
-**Mixture-of-Experts** (Gemma-4 26B-A4B and similar) needs **glq ≥ 0.8.1**,
-which added the fused grouped trellis MoE decode. It serves under a full
-CUDA graph — on an RTX PRO 6000 Blackwell the 26B-A4B at 4 bpw decodes
-**91.6 tok/s at B=1** and 1341 tok/s at B=32, against 8.5 / 248 for the
-per-expert fallback loop that preceded it. The fallback is still there for
-prefill and for layer shapes the fused path declines, so a checkpoint that
-cannot take the fast path still serves, just eagerly.
-
-For how it actually works — the RHT bracket, the LDLQ + Viterbi encode, the
-packed-tile storage layout and the fused decode — see
+Trellis constraints, per-layer embeddings and lookup-table heads:
+[docs/internals.md](docs/internals.md). How a trellis checkpoint is made and read — the RHT
+bracket, the LDLQ + Viterbi encode, the packed-tile storage and the fused decode:
 [docs/trellis-3inst.md](docs/trellis-3inst.md).
-See [Trellis codebook](docs/internals.md#trellis-codebook---codebook-trellis--qtip-derived-tcq)
-for details.
-
-## Docker image (NVIDIA GPU)
-
-See [docs/docker.md](docs/docker.md).
 
 ## How GLQ compares
 
@@ -299,9 +306,9 @@ different things; here is the honest layout.
 |---|---|---|---|---|---|
 | Bits / weight | **2–8** + mixed | 4 (grouped) | 3–4 (grouped) | ~4 (W4A4) | mixed 2–8 (selective) |
 | Group-size constraint | **none** | g64/g128 | g64/g128 | — | — |
-| Core method | E8 lattice + RHT + LDLQ | activation-aware scale | block error-feedback | FP4 + per-tensor scale | per-layer bit allocation |
-| Footprint at ~4-bit | **smallest** (no per-group scales/zeros) | + group scales/zeros | + group scales/zeros | + FP8 scales | varies |
-| Speed on Blackwell | W4A16; **single-stream at bf16 parity** (trellis 3INST, 3B measured) | W4A16 (Marlin) | W4A16 (Marlin) | **fastest at batch** (native FP4) | n/a (GGUF) |
+| Core method | trellis (TCQ) or E8 lattice + RHT + LDLQ | activation-aware scale | block error-feedback | FP4 + per-tensor scale | per-layer bit allocation |
+| Footprint at ~4-bit | **smallest** we measured (no per-group scales/zeros) | + group scales/zeros | + group scales/zeros | + FP8 scales | varies |
+| Decode on a large Blackwell card, model resident | slower than bf16 (W4A16) | W4A16 (Marlin) | W4A16 (Marlin) | **fastest** (native FP4) | n/a (GGUF) |
 | Serving stack | **vLLM · HF** | vLLM · HF · TRT | vLLM · HF · TRT | vLLM · TRT-LLM | **llama.cpp / Ollama** (GGUF) |
 | Bit-exact deterministic kernels | **yes** | — | — | — | — |
 | Fine-tuning (QLoRA) | — | — | — | — | **yes** |
@@ -311,10 +318,11 @@ tested the other methods for those properties.</sub>
 
 **Where each wins** — pick by your constraint, not by a single "best":
 
-- **GLQ** — the smallest footprint of the ~4-bit methods we measured, the widest bit-range (2–8) with
-  per-layer mixed precision, deterministic kernels, and built-in KV compression. The pick
-  when you are **memory-bound** — fit a bigger model or longer context on a 24–32 GB card —
-  and serve on vLLM / HF.
+- **GLQ** — the smallest footprint of the ~4-bit methods we measured, the widest bit-range
+  (2–8) with per-layer mixed precision, deterministic kernels, MoE expert offload with a
+  routing-aware VRAM cache, and serving tools that size the server to the card. The pick
+  when you are **memory-bound** — a bigger model or a longer context on a 24–32 GB card —
+  and serve on vLLM.
 - **NVFP4 (ModelOpt)** — **fastest on Blackwell** (native FP4 tensor cores). The pick when
   you have a Blackwell GPU with memory to spare and want raw decode speed; it trades a larger
   footprint than GLQ for that speed.
@@ -324,21 +332,30 @@ tested the other methods for those properties.</sub>
   strong QLoRA fine-tuning story. A different target (CPU/edge/Ollama, or training) than GLQ's
   GPU serving — GLQ also does per-layer mixed precision, but for the vLLM/HF stack.
 
-Where GLQ speed stands after v0.7.1 (measured, SmolLM3-3B on an RTX PRO 6000, vLLM 0.25):
-**single-stream (B=1) trellis-3INST decode is at bf16 parity** — 176 vs 180 tok/s — while
-using a third of the weight memory. At batch, bf16 still leads (2,423 vs 4,887 tok/s at
-concurrency 32) — the batched GEMM is the remaining gap, though v0.8.14 narrowed it: a
-parallel-column reduce in the batched kernel is worth −26–29% kernel time at B=16–64
-(RTX PRO 6000, 27B shapes; −12–21% on an L4) and +11.8% serving throughput at
-concurrency 32 (Qwen3.8-27B-3bpw, same box/workload), bit-identical outputs. On a
-bandwidth-starved L4 the compressed batched kernel now beats cuBLAS-on-dense through
-B=32. The shell/e8p codebooks decode
-slower than trellis; their draw is the 2–8 bpw range and mixed precision. A
-weight-quantization method's headline win remains **footprint** — the freed VRAM as KV /
-longer-context headroom, and fitting models bf16 can't — but at 4 bpw trellis the
-single-user speed cost of that footprint is now ~zero on the hardware we measured.
+**Speed, measured.** gemma-4 26B-A4B on one RTX PRO 6000, vLLM 0.27.1, one session: GLQ
+4 bpw decodes 88.4 tok/s at B=1 in 14.4 GiB, against 131.4 for bf16 (48.5 GiB) and 153.9 for
+NVFP4 (18.2 GiB); at B=32 the order is the same. GLQ reads 3.4× fewer weight bytes than bf16
+but spends compute decoding them, so it gains most where memory, not compute, is the limit:
+on bandwidth-limited cards, and when the model would not fit at all. Older single-stream
+results, including a 3B at bf16 parity, are in [docs/benchmarks.md](docs/benchmarks.md).
 
-Measured comparisons: [docs/benchmarks.md](docs/benchmarks.md).
+### Quality
+
+AIME-2026, avg@8 over 30 problems, thinking on, a 32k reasoning budget, each model's own
+sampling. Both on one RTX PRO 6000:
+
+| model | GLQ | reference | weights, GLQ vs reference |
+|---|--:|--:|--:|
+| Arete-27B 4 bpw (vLLM 0.32.0) | 93.75% | bf16 93.33%, paired on the same machine | 16.58 vs 50.13 GiB |
+| gemma-4 26B-A4B 4 bpw (vLLM 0.27.1) | 86.25% | NVFP4 86.25%, same session | 14.4 vs 18.2 GiB |
+| gemma-4 26B-A4B 3 bpw (vLLM 0.27.1) | 82.08% | NVFP4 86.25%, same session | 10.41 vs 18.2 GiB |
+
+The Arete pair is a tie (paired 95% CI −1.4 to +2.3 points). At n=30 the standard error is
+about 5 points, so the 26B differences are within noise; the 3 bpw build does reason longer
+and hits the budget more often (74 truncations against 29). Per-model tables, including the 5 and 6 bpw
+Arete builds: the model cards and [LEADERBOARD.md](LEADERBOARD.md). Older comparisons (a
+matched 4-bit GLQ / AWQ / NVFP4 run, SmolLM3 against GPTQ, paired gemma-4 runs):
+[docs/benchmarks.md](docs/benchmarks.md).
 
 ## How it works
 
@@ -346,6 +363,8 @@ Every codebook shares the same bracket: rotate (RHT), quantize with error
 feedback (LDLQ), then serve from the compressed form with fused kernels.
 What differs is the codebook in the middle — **trellis is the default**
 since v0.8.8; the E8 lattice family covers fractional and mixed precision.
+At 2 bpw on SmolLM3-3B, trellis reaches wikitext-2 PPL 11.74 against 13.21 for the E8P
+lattice codebook (bf16 9.12; [`benchmarks/_qtip_study.md`](benchmarks/_qtip_study.md)).
 
 1. **Randomized Hadamard Transform.** Random sign flips followed by a
    Fast Walsh–Hadamard Transform rotate both weights and Hessian.
@@ -386,9 +405,38 @@ since v0.8.8; the E8 lattice family covers fractional and mixed precision.
    atomics, fixed reduction order — which is what lets the test suite
    gate kernels with `torch.equal` rather than tolerances.
 
-## Advanced
+Codebook details, kernels, CUDA-graph tuning and the source layout:
+[docs/internals.md](docs/internals.md).
 
-Codebooks, kernels and tuning: [docs/internals.md](docs/internals.md).
+## System requirements
+
+- **Linux x86_64** and Python 3.12–3.14 (the installer creates its own venv).
+- **NVIDIA GPU**: prebuilt kernels for sm_80, sm_86, sm_89, sm_90 and sm_120, so a recent
+  driver is enough; a CUDA toolkit is needed only for the from-source fallback (and for
+  FlashInfer's sampler on Blackwell, see above). Built for 24–32 GB cards, and measured on
+  sm_86 (A10G), sm_89 (L4, L40S) and sm_120 (RTX PRO 4500, RTX PRO 6000).
+- **CPU-only** machines are supported: [docs/install.md](docs/install.md#cpu-only-machines).
+- **Distros**: tested end to end on Ubuntu. The installer's pre-flight also runs in Docker
+  with a GPU on Debian, Fedora, AlmaLinux, Amazon Linux, Arch, Azure Linux and openSUSE
+  (`tests/test_installer_distros.py`).
+- **Windows**: no native support (vLLM is Linux-only); WSL2 is untested. **macOS**: not
+  supported (no CUDA).
+
+A Docker image with glq, vLLM, glq-chat and pi: [docs/docker.md](docs/docker.md).
+
+## Documentation
+
+| page | covers |
+|---|---|
+| [docs/install.md](docs/install.md) | installer behaviour and flags, CPU-only machines |
+| [docs/glq-code.md](docs/glq-code.md) | glq-code and glq-chat: the picker, the fit check, how the server is sized, the pi adapter |
+| [docs/switchyard.md](docs/switchyard.md) | Switchyard: review and judge modes, the rater, logs, measurements |
+| [docs/moe-offload.md](docs/moe-offload.md) | weight offload, the expert cache, the PLE table in host memory |
+| [docs/speculative-decoding.md](docs/speculative-decoding.md) | DSpark and MTP |
+| [docs/trellis-3inst.md](docs/trellis-3inst.md) | how a trellis checkpoint is made and read |
+| [docs/internals.md](docs/internals.md) | codebooks, bit widths, kernels, CUDA graphs, source layout |
+| [docs/benchmarks.md](docs/benchmarks.md) | dated benchmark records |
+| [docs/docker.md](docs/docker.md) | the Docker image |
 
 ## Acknowledgments
 

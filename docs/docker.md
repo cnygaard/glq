@@ -83,7 +83,7 @@ docker run --rm --gpus all \
 
 It prints the prompt followed by the model's continuation. The first run downloads the model into the mounted cache; later runs
 reuse it. Swap `mid` for any GLQ checkpoint (see
-[Available pre-quantized checkpoints](../README.md#available-pre-quantized-checkpoints)).
+[Pick a checkpoint](../README.md#pick-a-checkpoint)).
 
 **Flag reference:**
 
