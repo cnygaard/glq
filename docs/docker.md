@@ -44,7 +44,7 @@ docker run --rm --gpus all \
     python -c '
 import glq.hf_integration, torch                      # registers GLQ with HF
 from transformers import AutoModelForCausalLM, AutoTokenizer
-mid = "xv0y5ncu/SmolLM3-3B-GLQ-3.5bpw"
+mid = "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-4bpw"
 tok = AutoTokenizer.from_pretrained(mid)
 model = AutoModelForCausalLM.from_pretrained(
     mid, device_map="cuda", torch_dtype=torch.float16)
@@ -81,13 +81,7 @@ docker run --rm --gpus all \
     ghcr.io/cnygaard/glq-env:latest …
 ```
 
-Expected output:
-
-```
-The capital of France is Paris. It is located in the north of the country.
-```
-
-The first run downloads the model into the mounted cache; later runs
+It prints the prompt followed by the model's continuation. The first run downloads the model into the mounted cache; later runs
 reuse it. Swap `mid` for any GLQ checkpoint (see
 [Available pre-quantized checkpoints](../README.md#available-pre-quantized-checkpoints)).
 
@@ -134,8 +128,10 @@ docker run --rm --gpus all -p 8000:8000 \
 
 Pass `--chat-template` the **in-container** mount path (`/work/tool.jinja`), not
 the host path. `--default-chat-template-kwargs '{"enable_thinking": true}'`
-defaults Gemma-4 reasoning on. The `gemma4` parsers and all of these flags are
-accepted by the image's bundled vLLM 0.20.2 and the model loads; note that
+defaults Gemma-4 reasoning on. The `gemma4` parsers and all of these flags were checked
+with the vLLM the image carried then, 0.20.2, and the model loaded. The image now carries the
+vLLM the installer pins (0.35.0 for glq 0.8.42), where these commands have not been re-run.
+Note that
 startup runs a multi-minute `torch.compile` + CUDA-graph capture before the
 endpoint is ready. See the
 [vLLM Gemma-4 recipe](https://docs.vllm.ai/projects/recipes/en/latest/Google/Gemma4.html)

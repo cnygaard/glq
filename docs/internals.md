@@ -10,7 +10,7 @@ than silently rounded — and the fused kernel needs layer dims with
 `out % 32 == 0`, `in % 64 == 0` (standard transformer shapes qualify).
 Above 4 bpw the layer becomes a two-stage stacked RVQ (a K=4 code plus a
 K=bpw−4 residual), which costs roughly 2× the decode of a single stage;
-5–8 bpw checkpoints need **glq ≥ 0.8.0** and `GLQ_TRELLIS_VARIANT=3inst`.
+5–8 bpw checkpoints need **glq ≥ 0.8.0** and the 3INST variant, the default since 0.8.8.
 Models with per-layer embeddings are handled automatically, with the codebook
 chosen per architecture. Gemma-4 E2B/E4B route the PLE table to the shell
 codebook (glq ≥ 0.7.2). Qwen3.8-Flash-Next (`qwen4_exp`) routes it to trellis
@@ -128,15 +128,16 @@ quantization** (TCQ) over 256-weight sequences, following
 encodes each row against a tail-biting trellis, so neighbouring weights share state and
 the effective codebook is exponentially larger than a flat lookup at the same rate. In our
 SmolLM3-3B tests it is GLQ's best format across **2–8 bpw** — at 2 bpw it clearly beats the
-e8p codebook (PPL 11.74 vs 13.21) — and at 4 bpw its decode is GLQ's fastest
+e8p codebook (wikitext-2 PPL 11.74 vs 13.21, bf16 9.12;
+[`benchmarks/_qtip_study.md`](../benchmarks/_qtip_study.md)) — and at 4 bpw its decode is GLQ's fastest
 (single-stream at bf16 parity, see
 [the measured table](benchmarks.md#trellis-3inst-vs-bf16-vs-nvfp4-measured)).
 
-**Variants.** `GLQ_TRELLIS_VARIANT=3inst` decodes each 16-bit trellis state
+**Variants.** 3INST, the default since 0.8.8, decodes each 16-bit trellis state
 *arithmetically* (a hash + two fp16 halves — "3 instructions", no lookup table), which is
-what the fused fast path is built around; the default `hyb` uses a 512-entry lookup
-table and exists for back-compat with earlier hyb checkpoints. Quality measured
-equal-or-slightly-better for 3INST in our paired tests — **use 3INST for new quants**.
+what the fused fast path is built around. `GLQ_TRELLIS_VARIANT=hyb` selects the older
+variant, which uses a 512-entry lookup table and exists for back-compat with earlier hyb
+checkpoints. Quality measured equal-or-slightly-better for 3INST in our paired tests.
 
 **What the v0.7.1 kernels do** (the 129 → 179 tok/s single-stream jump): the input
 Hadamard transform and fp16 cast run *inside* every decode block instead of as separate
@@ -205,33 +206,11 @@ as of v0.6.7** (the 5–8 bpw N-stage decode landed there); the fused op is
 bit-exact against the unfused reference across all of 2–8 bpw (decode reproduces
 the quantize-side weight to ~66–68 dB SQNR per bit-width).
 
-## Devstral-24B tokenizer
-
-`transformers` 5.x auto-routes Mistral/Devstral models through
-`mistral_common`, which rejects the standard `tokenizer.json`. Use
-`PreTrainedTokenizerFast` explicitly:
-
-```python
-from huggingface_hub import snapshot_download
-from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
-
-path = snapshot_download("xv0y5ncu/Devstral-Small-2-24B-Instruct-GLQ-4bpw")
-tok = PreTrainedTokenizerFast(tokenizer_file=f"{path}/tokenizer.json")
-tok.pad_token, tok.eos_token, tok.bos_token = "<pad>", "</s>", "<s>"
-model = AutoModelForCausalLM.from_pretrained(
-    "xv0y5ncu/Devstral-Small-2-24B-Instruct-GLQ-4bpw",
-    device_map="cuda", dtype="float16",
-)
-```
-
-`examples/inference_hf.py` includes a `load_tokenizer()` helper that
-handles this automatically.
-
 ## transformers compatibility
 
-For models ≤ 1B parameters use `transformers >= 5.0`. Transformers
-4.57.x has a weight-loading bug that produces garbage output for small
-GLQ models. Larger models (3B+) work with both 4.x and 5.x.
+The installer pins the transformers version it was released with (5.25.1 for glq 0.8.42).
+If you install `glq[hf]` yourself, use transformers 5.x: 4.57.x has a weight-loading bug that
+produces garbage output for small (≤ 1B) GLQ models.
 
 ## Inference kernels
 
@@ -249,6 +228,11 @@ codebook, and accumulates the matmul directly against indices.
 | **Trellis 3INST fused linear** | trellis checkpoints, B = 1 | lookup-free decode with the input RHT + cast computed in-block — one kernel per linear (v0.7.1) |
 | **Shard-batched output RHT** | trellis, fused QKV / gate-up | per-shard output transforms in one `grid.y` launch (v0.7.1) |
 | **Triton fallback** | no `ninja`, or `n_pad > 32 768` | always available |
+
+The table covers the E8 kernels and the v0.7.1 trellis decode. Since then the trellis path
+has gained a batched kernel (through B=64, with a parallel-column reduce), the fused grouped
+MoE decode (glq ≥ 0.8.1) and CPU kernels (`glq/csrc/cpu`). The trellis decode is
+walked through in [trellis-3inst.md](trellis-3inst.md).
 
 **Bit-exact determinism.** Every kernel reduces partial sums in a fixed
 order (scratch-buffer split-K or in-block reduction) instead of
@@ -268,18 +252,26 @@ y = glq_dequant_matmul(x, Qidxs, codebook, Wscale,
 
 ## Architecture
 
+The main modules, not every file:
+
 ```
 glq/
-  codebook.py          # E8ShellCodebook: enumeration, encode/decode
-  hadamard.py          # Fast Walsh-Hadamard Transform
-  rht.py               # Randomized Hadamard Transform
-  ldlq.py              # Block-LDL quantization with error feedback
-  quantize_model.py    # Full model pipeline + CLI
-  quantized_linear.py  # E8RHTLinear: drop-in nn.Linear replacement
-  inference_kernel.py  # Triton kernels + CUDA dispatch
-  csrc/glq_cuda.cu     # CUDA C kernels (split-K matvec, TC, FHT)
+  quantize_model.py    # glq-quantize: the model pipeline and CLI
+  trellis.py           # trellis (QTIP TCQ) codebook, the default
+  codebook.py, codebook_e8p.py   # E8 shell and E8P lattice codebooks
+  rht.py, hadamard.py  # Randomized Hadamard Transform, fast Walsh-Hadamard transform
+  ldlq.py              # block-LDL quantization with error feedback
+  resume.py            # per-layer resume checkpoints (local or S3)
+  quantized_linear.py  # drop-in nn.Linear replacement
+  inference_kernel.py  # CUDA / Triton dispatch; inference_kernel_cpu.py for CPU
+  csrc/                # CUDA kernels (glq_cuda.cu, glq_trellis.cu, glq_e8p.cu) and cpu/
   hf_integration.py    # HuggingFace Transformers integration
-  kv_cache.py          # INT8 quantized KV cache
-  cuda_graph.py        # B=1 decode wrapper
-glq_vllm/              # vLLM integration: weight + KV cache (v0.3.0+)
+  chat.py, code.py     # glq-chat and glq-code
+  supervisor.py        # owns the vLLM server's lifetime and sizes it for the card
+  fit.py               # the fit check run before any download
+  tooling.py           # per-family serving settings (parsers, dtype, drafters)
+  switchyard*.py       # glq-code --switchyard: router, rater, review proxy
+  installer/           # glq-setup, the second stage of install.sh
+  bench/               # glq-bench
+glq_vllm/              # vLLM plugin: linear, MoE and embedding methods, expert arena
 ```

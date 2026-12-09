@@ -78,7 +78,7 @@ Limits and caveats, all measured or explicitly untested:
 - **Quality under offload is unmeasured.** Output was checked for coherence, not accuracy.
 - n=1 per row, B=1 only.
 
-## Routing-aware expert cache (new in 0.8.27)
+## Routing-aware expert cache (glq ≥ 0.8.27)
 
 Weight offload makes a model fit, and then every routed expert is re-read over PCIe. `glq-chat`
 and `glq-code` now keep the hottest experts in a per-layer VRAM arena with LRU residency, so a
@@ -90,11 +90,30 @@ offloaded**, and off otherwise — with the model resident there is no PCIe traf
 | L4, 22.49 GiB, sm_89 | 8 GiB | **17.211** tok/s | **2.674×** (6.436) |
 | RTX PRO 4500 Blackwell, 32 GiB, sm_120 | 8.95 GiB | **28.795** tok/s | **2.20×** (13.067) |
 
-Both B=1, `Qwen3.8-Flash-Next` 3 bpw, one checkpoint per row, same checkpoint in both arms.
+Both B=1, `Qwen3.8-Flash-Next` 3 bpw, one checkpoint per row, same checkpoint in both arms
+(that checkpoint is no longer published; the next table is on a published one).
 **Output is byte-identical** with the cache on or off (md5 matched across the baseline, an
 iso-VRAM control and two arena sizes). On the L4 an iso-VRAM control at a matched 14.79 GiB
 footprint reached 7.052 tok/s, so **2.441× of the gain is routing-awareness** rather than
 simply more resident weight.
+
+### A 120B MoE on a 24 GB-class budget
+
+[`NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GLQ-trellis-3inst-3bpw`](https://huggingface.co/xv0y5ncu/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GLQ-trellis-3inst-3bpw)
+with every routed expert in host RAM, on an RTX PRO 4500 (PCIe 5) capped with
+`--gpu-mem 0.70` to a 24 GB-class budget. vLLM 0.32.0, bf16, text only, B=1, 256 tokens,
+3 repeats ([`benchmarks/supervl3_offload_24gb/`](../benchmarks/supervl3_offload_24gb/README.md)):
+
+| arm | window | arena | weights in VRAM | decode tok/s |
+|---|--:|--:|--:|--:|
+| expert offload only | 8,192 | off | 4.72 GiB | 9.66 |
+| same VRAM as resident experts (iso-VRAM control) | 8,192 | off | 12.13 GiB | 10.35 |
+| plus the expert arena | 8,192 | 7.95 GiB | 12.72 GiB | **20.83 (2.16×)** |
+| arena, the model's full window | 1,048,576 | 3.94 GiB | 8.80 GiB | **20.68** |
+
+Prefill is the cost of this setup, not decode: on a `vllm serve` of the full-window arm, a
+256,011-token prompt took 1,297 s to its first token and then decoded at 19.32 tok/s. Speed reflects this
+card and its PCIe 5 link, and quality under offload was not evaluated.
 
 Two things to know:
 
@@ -158,5 +177,5 @@ Requirements and limits:
   startup and continues. It cost nothing measurable here; lower `--gpu-mem` if you
   want the headroom back — with weights at 50 GiB there is plenty of KV either way.
 
-To keep the table resident, set `VLLM_PLE_CPU_OFFLOAD=0` or pass
-`--engram-config '{"cpu_offload": false}'`.
+To keep the table resident, pass `--engram-config '{"cpu_offload": false}'` (on vLLM 0.30.x,
+which predates that flag, set `VLLM_PLE_CPU_OFFLOAD=0`).

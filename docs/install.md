@@ -7,19 +7,33 @@ Part of the GLQ documentation; start at the [README](../README.md).
 Creates a venv at `~/.glq/venv`, then discovers the published checkpoints, sizes
 them against your GPU and offers the ones that fit. When it finishes it offers to
 start GLQ and open the chat; answer no and it just prints the steps. It refuses to
-run as root and never calls `sudo`.
+run as root (`--allow-root` overrides that) and never calls `sudo`.
 
 In a terminal the installer **prompts** for components and checkpoint (the prompts
 read `/dev/tty`, so they appear even though the script itself arrives on stdin).
 Scripted — `--yes`, `--dry-run`, or no terminal at all (CI, `ssh host 'cmd'`,
 `docker build`) — it prompts for **nothing** and installs the defaults, so use
-`--components` there to get anything non-default. The **components**:
+`--components` there to get anything non-default. The components are listed in the
+README's [Quickstart](../README.md#quickstart).
 
 Other flags: `--dry-run` prints every command without running it; `--list` shows the
 checkpoints and exits; `--start` / `--no-start` decide the handoff without being
 asked; `--no-modify-path` leaves your shell rc file alone (by default the venv's
 `bin/` is appended to `PATH` in `~/.bashrc` / `~/.zshrc` so `vllm`, `glq-chat` and
 `ninja` resolve by name in new shells).
+
+More flags, from `install.sh --help`:
+
+| flag | what it does |
+|---|---|
+| `--preflight` | checks the prerequisites and exits, changing nothing |
+| `--model REPO_ID` | the checkpoint to serve, instead of the picker |
+| `--chat gradio\|openwebui\|none` | which chat UI to install |
+| `--glq-version VER` / `--glq-source SPEC` | pin a glq release, or install glq from a wheel, path or VCS ref |
+| `--no-uv` | install packages with pip instead of uv (slower). pip is also used when pip has an index, proxy or certificate configured, because uv does not read pip's settings |
+| `--allow-root` | permit running as root (not recommended) |
+
+Anything else is passed through to `python -m glq.installer`.
 
 ## CPU-only machines
 

@@ -2,11 +2,18 @@
 
 Part of the GLQ documentation; start at the [README](../README.md).
 
+These are dated records. Each section names the GPU and the vLLM version it ran on, and
+some of the checkpoints measured here are no longer published; the numbers stand as
+records of those runs. Current per-model results are on each model card and in
+[LEADERBOARD.md](../LEADERBOARD.md).
+
 ## Matched 4-bit head-to-head (measured)
 
 Numbers behind the matrix: GLQ vs AWQ vs NVFP4 on **one** base model (`gemma-4-26B-A4B-it`, an
 MoE), **all at ~4-bit** so footprint is directly comparable, on a single RTX PRO 6000 Blackwell
-(vLLM 0.23, seed 0, thinking mode). bf16 is the uncompressed ceiling.
+(vLLM 0.23, seed 0, thinking mode). bf16 is the uncompressed ceiling. The GLQ row is the
+E8-lattice build [`gemma-4-26B-A4B-it-GLQ-4bpw`](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-4bpw),
+measured before the trellis codebook existed, so its decode speed is that kernel's.
 
 | Method | bits | Weights, exact on disk¹ | MMLU-Pro n=60² | AIME-2026 n=30² |
 |---|--:|--:|--:|--:|
@@ -55,7 +62,7 @@ NVFP4 checkpoint's 4-bit activations cost −15 pts. NVFP4 is decisively faster 
 FP4 tensor cores exist **only on Blackwell**; on the 24 GB 3090-class (sm_86) / 4090-class
 (sm_89) cards GLQ targets, NVFP4 cannot use FP4 hardware, while GLQ's fp16-mma kernels have
 no Blackwell dependency (core GLQ kernels validated on sm_86 / sm_89 / sm_120; the trellis
-kernels to date on sm_120).
+kernels measured on sm_89 (L4) and sm_120).
 
 <sub>¹ [`Firworks/SmolLM3-3B-nvfp4`](https://huggingface.co/Firworks/SmolLM3-3B-nvfp4), a
 community w4a4 checkpoint — results are scoped to it, not to NVFP4 at large. ² The
@@ -110,7 +117,7 @@ samples; L40S. GPTQ's LAMBADA collapses to 0.346; GLQ preserves 0.508.
 <sub>¹ The original "4 bpw" checkpoint predates block-diagonal FHT and stored its
 power-of-2 padding as real bits — effectively ~6.4 bits/weight, so its 99.6 % was
 earned with extra storage. The true-4-bpw re-quant
-([`SmolLM2-360M-Instruct-GLQ-block-diagonal-4bpw`](https://huggingface.co/xv0y5ncu/SmolLM2-360M-Instruct-GLQ-block-diagonal-4bpw))
+(`SmolLM2-360M-Instruct-GLQ-block-diagonal-4bpw`, no longer public)
 scores 97.9 % of bf16 on the same 5 tasks (paired GLQ/bf16 runs on the vLLM stack)
 — still well clear of GPTQ. The group-size constraint on GPTQ applies regardless.</sub>
 

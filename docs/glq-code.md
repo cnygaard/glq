@@ -50,13 +50,15 @@ What that gives depends on the checkpoint and the command, so one worked example
 window and the host-offload budget respectively; `--no-serve` attaches to a server you
 started yourself.
 
-For a checkpoint that declares offloadable MoE experts — none of the published ones today — the
+For a checkpoint that declares offloadable MoE experts in its `config.json` — the published
+Nemotron 3.5 and Kolibri 1 builds do, the gemma-4 26B-A4B ones do not — the
 budget is sized for the window as well as for the card: a window you pin with
 `--max-model-len` drives how much goes to host RAM, and `glq-code` will additionally
 spend a bounded amount of extra offload to reach a longer tier, since one stream on a
 small card is where context is worth the most. `glq-chat` does not make that trade, and
-neither does anything that already fits. Every offloaded expert is re-read over PCIe on
-each token that routes to it, so `--cpu-offload-gb 0` is how you buy the speed back.
+neither does anything that already fits. An offloaded expert that the
+[expert arena](moe-offload.md#routing-aware-expert-cache-glq--0827) does not hold is re-read
+over PCIe on each token that routes to it, so `--cpu-offload-gb 0` is how you buy the speed back.
 
 The first start takes minutes — weights download, model load, CUDA-graph capture —
 so it reports progress in vLLM's own words while it waits and writes the full server
