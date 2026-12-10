@@ -208,7 +208,7 @@ the quantize-side weight to ~66–68 dB SQNR per bit-width).
 
 ## transformers compatibility
 
-The installer pins the transformers version it was released with (5.25.1 for glq 0.8.42).
+The installer pins the transformers version it was released with (5.25.1 for glq 0.8.43).
 If you install `glq[hf]` yourself, use transformers 5.x: 4.57.x has a weight-loading bug that
 produces garbage output for small (≤ 1B) GLQ models.
 
