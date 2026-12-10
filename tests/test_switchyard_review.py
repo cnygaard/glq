@@ -618,9 +618,10 @@ def live(tmp_path):
     up.close()
 
 
-def _ask(proxy, messages, session="sess-1"):
+def _ask(proxy, messages, session="sess-1", **fields):
+    """pi's request; `fields` are more body fields, such as its thinking switches."""
     body = json.dumps({"model": "switchyard", "stream": True, "messages": messages,
-                       "stream_options": {"include_usage": True}}).encode()
+                       "stream_options": {"include_usage": True}, **fields}).encode()
     req = urllib.request.Request(proxy.base_url + "/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json",
                                           "x-session-id": session})
@@ -923,3 +924,141 @@ def test_the_jsonl_log_appends_one_record_per_decision(tmp_path):
     write({"a": 1})
     write({"b": 2})
     assert [json.loads(x) for x in path.read_text().splitlines()] == [{"a": 1}, {"b": 2}]
+
+
+# ---- pi's thinking level, per tier ------------------------------------------------------------
+#
+# pi sends its level in the served family's own fields (`tooling.pi_model_fields`): for Arete,
+# the chat template's switches. The local route takes them as sent. The capable route is a
+# hosted model on OpenRouter, so the proxy turns the level into OpenRouter's `reasoning` field,
+# at an effort that model lists in OpenRouter's catalog.
+
+#: OpenRouter's catalog block for deepseek/deepseek-v4.1-flash-1017, as read on 2026-12-10.
+DEEPSEEK = {"mandatory": False, "default_enabled": True,
+            "supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"}
+
+
+def pi_thinking(level):
+    """What pi sends at `level` for Arete's entry: `enable_thinking`, `preserve_thinking`, and
+    `reasoning_effort` except at off (`tooling._QWEN38_27B.pi_thinking`)."""
+    kw = {"enable_thinking": level != "off", "preserve_thinking": True}
+    if level != "off":
+        kw["reasoning_effort"] = level
+    return {"chat_template_kwargs": kw}
+
+
+def pi_body(level=None):
+    body = {"model": "switchyard", "stream": True, "messages": [SYSTEM, user()],
+            "tools": [{"type": "function", "function": {"name": "read"}}]}
+    return {**body, **pi_thinking(level)} if level else body
+
+
+@pytest.mark.parametrize("level,effort", [("off", "none"), ("low", "low"), ("medium", "high"),
+                                          ("xhigh", "max")])
+def test_pi_s_level_becomes_the_nearest_effort_the_capable_model_lists_ties_going_up(level,
+                                                                                      effort):
+    """deepseek lists none / low / high / max. medium sits between low and high, and xhigh
+    between high and max: a tie goes to the higher effort (the user's choice, 2026-12-10)."""
+    body = pi_body(level)
+    out = rv.capable_body(body, DEEPSEEK)
+    assert out["reasoning"] == {"effort": effort}
+    assert "chat_template_kwargs" not in out
+    rest = {k: v for k, v in body.items() if k != "chat_template_kwargs"}
+    assert {k: v for k, v in out.items() if k != "reasoning"} == rest
+
+
+def test_the_request_pi_sent_is_not_changed_in_place():
+    body = pi_body("low")
+    before = json.loads(json.dumps(body))
+    rv.capable_body(body, DEEPSEEK)
+    assert body == before
+
+
+def test_a_request_without_a_thinking_level_goes_to_the_capable_model_unchanged():
+    assert rv.capable_body(pi_body(), DEEPSEEK) == pi_body()
+
+
+def test_a_top_level_effort_from_an_older_pi_is_read_and_replaced():
+    """pi 0.73.1 to 0.79.0 sent the level as a top-level `reasoning_effort`."""
+    out = rv.capable_body({**pi_body(), "reasoning_effort": "low"}, DEEPSEEK)
+    assert out["reasoning"] == {"effort": "low"} and "reasoning_effort" not in out
+
+
+def test_off_turns_reasoning_off_on_a_model_without_a_none_effort():
+    info = {"mandatory": False, "supported_efforts": ["xhigh", "high"]}
+    assert rv.capable_body(pi_body("off"), info)["reasoning"] == {"enabled": False}
+
+
+def test_off_on_a_model_that_must_reason_asks_for_its_lowest_effort():
+    info = {"mandatory": True, "supported_efforts": ["xhigh", "high"]}
+    assert rv.capable_body(pi_body("off"), info)["reasoning"] == {"effort": "high"}
+
+
+def test_a_model_listing_no_efforts_keeps_its_default_unless_turned_off():
+    info = {"mandatory": False, "default_enabled": True}
+    assert "reasoning" not in rv.capable_body(pi_body("low"), info)
+    assert rv.capable_body(pi_body("off"), info)["reasoning"] == {"enabled": False}
+
+
+@pytest.mark.parametrize("info", [None, "not a block"])
+def test_without_the_catalog_s_block_the_local_switches_go_and_nothing_is_added(info):
+    """The catalog could not be read: the hosted model keeps its own default, and it never gets
+    Arete's chat-template switches."""
+    out = rv.capable_body(pi_body("low"), info)
+    assert "chat_template_kwargs" not in out and "reasoning" not in out
+
+
+def test_an_effort_outside_the_scale_is_not_guessed_at():
+    body = {**pi_body(), "chat_template_kwargs": {"enable_thinking": True,
+                                                  "reasoning_effort": "turbo"}}
+    out = rv.capable_body(body, DEEPSEEK)
+    assert "reasoning" not in out and "chat_template_kwargs" not in out
+
+
+@pytest.fixture
+def live_deepseek(tmp_path):
+    up = _Upstream()
+    rater = rv.Rater(up.url + "/v1", MODEL, NO_THINK)
+    log = []
+    proxy = rv.ReviewProxy(router_url=up.url, policy=rv.ReviewPolicy(rater, 0.5, log=log.append),
+                           capable_reasoning=DEEPSEEK)
+    proxy.start()
+    yield proxy, up, log
+    proxy.stop()
+    up.close()
+
+
+def test_the_local_model_gets_pi_s_thinking_switches_as_pi_sent_them(live_deepseek):
+    proxy, up, _ = live_deepseek
+    up.replies["local"].append((200, tool_sse()))
+    _ask(proxy, [SYSTEM, user()], **pi_thinking("low"))
+    assert up.routes() == ["local"]
+    body = up.seen[0][1]
+    assert body["chat_template_kwargs"] == pi_thinking("low")["chat_template_kwargs"]
+    assert "reasoning" not in body
+
+
+def test_an_escalated_turn_asks_the_capable_model_at_pi_s_level(live_deepseek):
+    proxy, up, log = live_deepseek
+    msgs = [SYSTEM, user(), call(0), result(0)]
+    up.replies["local"].append((200, answer_sse("It prints 42.")))
+    up.systemone.append(0.1)
+    up.replies["capable"].append((200, answer_sse()))
+    _ask(proxy, msgs, **pi_thinking("medium"))
+    assert up.routes() == ["local", "systemone", "capable"]
+    local, rating, capable = (s[1] for s in up.seen)
+    assert local["chat_template_kwargs"]["reasoning_effort"] == "medium"
+    assert rating["chat_template_kwargs"] == {"enable_thinking": False}   # the rater's own
+    assert capable["reasoning"] == {"effort": "high"}
+    assert "chat_template_kwargs" not in capable and capable["messages"] == msgs
+    assert log[-1]["decision"] == "escalate"
+
+
+def test_a_turn_sent_straight_to_the_capable_model_carries_pi_s_level_too(live_deepseek):
+    """The repeat rule latches the turn to the capable route without a local call."""
+    proxy, up, _ = live_deepseek
+    up.replies["capable"].append((200, tool_sse()))
+    _ask(proxy, [SYSTEM, user(), *steps(3, same=True)], **pi_thinking("off"))
+    assert up.routes() == ["capable"]
+    assert up.seen[0][1]["reasoning"] == {"effort": "none"}
+    assert "chat_template_kwargs" not in up.seen[0][1]

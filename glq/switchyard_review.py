@@ -22,6 +22,10 @@ back only what the review may still replace:
 
 Once a turn goes to the capable model it stays there until the user's next message.
 
+pi's thinking level reaches both tiers: the local model gets pi's own fields for its family (for
+Arete, the chat template's `enable_thinking` and `reasoning_effort`), and the capable model gets
+OpenRouter's `reasoning` field at the nearest effort its catalog entry lists (`capable_body`).
+
 The rater is a `Rater` on one of two servers (`glq.switchyard_rater`). On a card of 24 GiB or
 less it is the served model itself: on Arete-27B 4 bpw, systemone answered in about 0.4-0.5 s
 per question with glq-code's own serve flags (box run of 2026-12-02,
@@ -581,6 +585,73 @@ class ReviewPolicy:
         return line
 
 
+# ---- pi's thinking level, per tier --------------------------------------------------------------
+#
+# pi's `switchyard` entry carries the served family's thinking levels (`tooling.pi_model_fields`),
+# so pi sends its level in that family's fields: for Arete, the chat template's switches,
+# `chat_template_kwargs` with `enable_thinking` and, except at off, `reasoning_effort`. The local
+# route takes them as sent. The capable route is a hosted model on OpenRouter, which reads
+# neither: it gets OpenRouter's `reasoning` field instead, at an effort its catalog entry lists.
+# Switchyard 0.4.0 forwards the body it is given unchanged on a passthrough route (it replays the
+# preserved request and sets only `model`), so both reach their targets as written here.
+
+#: Effort names from least to most reasoning: OpenRouter's, which also covers pi's levels as
+#: Arete's entry names them (off is sent as enable_thinking false, read here as "none").
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def thinking_level(body: dict) -> str | None:
+    """pi's thinking level as this request carries it, on the `EFFORTS` scale, or None when it
+    carries none that can be read. A top-level `reasoning_effort` counts too: pi 0.73.1 to 0.79.0
+    sent the level that way."""
+    kw = body.get("chat_template_kwargs")
+    kw = kw if isinstance(kw, dict) else {}
+    effort = kw.get("reasoning_effort", body.get("reasoning_effort"))
+    if kw.get("enable_thinking") is False or effort == "none":
+        return "none"
+    return effort if isinstance(effort, str) and effort in EFFORTS else None
+
+
+def openrouter_reasoning(level: str, info: dict) -> dict | None:
+    """OpenRouter's `reasoning` field for pi's `level` on a model whose catalog block is `info`,
+    or None to leave the model at its own default.
+
+    The effort is the listed one nearest to `level` on `EFFORTS`; a tie goes to the higher one
+    (deepseek-v4.1-flash-1017 lists none / low / high / max, so medium asks for high and xhigh
+    for max). Off is "none" where listed, else `enabled: false`, unless the model must reason,
+    when it asks for the lowest effort listed.
+    """
+    efforts = [e for e in (info.get("supported_efforts") or []) if e in EFFORTS]
+    if level == "none":
+        if "none" in efforts:
+            return {"effort": "none"}
+        if not info.get("mandatory"):
+            return {"enabled": False}
+    some = [e for e in efforts if e != "none"]
+    if not some:
+        return None
+    at = EFFORTS.index(level)
+    best = min(some, key=lambda e: (abs(EFFORTS.index(e) - at), -EFFORTS.index(e)))
+    return {"effort": best}
+
+
+def capable_body(body: dict, info: dict | None) -> dict:
+    """The request as the capable route gets it: pi's local-model switches
+    (`chat_template_kwargs`, a top-level `reasoning_effort`) taken out, and pi's level put in
+    OpenRouter's `reasoning` field from the model's catalog block `info`. Without `info` (the
+    catalog could not be read) nothing is put in, and the model keeps its own default. A request
+    that carries no level is returned unchanged. `body` itself is never modified."""
+    if "chat_template_kwargs" not in body and "reasoning_effort" not in body:
+        return body
+    out = {k: v for k, v in body.items() if k not in ("chat_template_kwargs", "reasoning_effort")}
+    level = thinking_level(body)
+    if level is not None and isinstance(info, dict):
+        reasoning = openrouter_reasoning(level, info)
+        if reasoning is not None:
+            out["reasoning"] = reasoning
+    return out
+
+
 # ---- the proxy ----------------------------------------------------------------------------------
 
 _GONE = (OSError, ValueError)        # BrokenPipe / ConnectionReset, or a closed file
@@ -694,13 +765,19 @@ class ReviewProxy:
     request (pi always streams) gets its headers at once; the local model's thinking and tool
     steps stream live, a final answer's text is held until it is rated, and the capable model's
     reply streams as it arrives. A request that does not stream is answered whole.
+
+    `capable_reasoning` is the capable model's `reasoning` block from OpenRouter's catalog
+    (`switchyard.openrouter_model`), from which pi's thinking level is turned into OpenRouter's
+    `reasoning` field on every capable call (`capable_body`).
     """
 
     def __init__(self, *, router_url: str, policy: ReviewPolicy, host: str = "127.0.0.1",
-                 port: int = 0, timeout: float = 3600.0, keepalive: float = KEEPALIVE_S):
+                 port: int = 0, timeout: float = 3600.0, keepalive: float = KEEPALIVE_S,
+                 capable_reasoning: dict | None = None):
         self.router_url = router_url.rstrip("/")
         self.policy, self.timeout = policy, float(timeout)
         self.keepalive = float(keepalive)
+        self.capable_reasoning = capable_reasoning
         self._server = ThreadingHTTPServer((host, int(port)), self._handler())
         self._server.daemon_threads = True
         self._thread = None
@@ -738,7 +815,10 @@ class ReviewProxy:
 
     def _open(self, route: str, body: dict, session: str, down: _Downstream | None = None):
         """POST the request to a Switchyard route. With `down`, the call is attached to pi's
-        stream before waiting for the response headers, so pi leaving cuts that wait too."""
+        stream before waiting for the response headers, so pi leaving cuts that wait too.
+        The capable route gets pi's thinking level in OpenRouter's terms (`capable_body`)."""
+        if route == sy.CAPABLE_ROUTE:
+            body = capable_body(body, self.capable_reasoning)
         u = urlparse(self.router_url)
         conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=self.timeout)
         headers = {"Content-Type": "application/json",

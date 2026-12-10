@@ -1306,7 +1306,10 @@ from glq import switchyard as sy  # noqa: E402
 from glq import switchyard_review as swr  # noqa: E402
 
 SY_SLUG = "example-org/capable-model"
-GLM = "xv0y5ncu/GLM-5.3-Flash-GLQ-trellis-3inst-4bpw"
+#: The capable model's `reasoning` block in OpenRouter's catalog (deepseek-v4.1-flash-1017's).
+SY_REASONING = {"mandatory": False, "default_enabled": True,
+                "supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"}
+GLM ="xv0y5ncu/GLM-5.3-Flash-GLQ-trellis-3inst-4bpw"
 JUDGE = ["--switchyard-mode", "judge"]
 PROXY_URL = "http://127.0.0.1:4555"
 REVIEW_EVENTS = ["start", "sw_start", "rv_start", "pi", "rv_stop", "sw_stop", "stop"]
@@ -1354,7 +1357,8 @@ class _FakeRater:
 
 
 def _run_switchyard(monkeypatch, tmp_path, argv, *, key="sk-or-test-key", server=True,
-                    version="0.4.0", port_busy=False, catalog=("ok", 200_000, True),
+                    version="0.4.0", port_busy=False,
+                    catalog=("ok", 200_000, True, SY_REASONING),
                     dry=(True, "server OK: switchyard"), stats=None, start_error=None,
                     probe=(True, "P(yes) 0.97, label mass 0.99, 412 ms"),
                     model=ARETE, **kw):
@@ -1459,6 +1463,26 @@ def test_pi_talks_to_the_review_proxy_which_talks_to_the_router(monkeypatch, tmp
     assert router["context_window"] == 65536
     (proxy,) = r.proxies
     assert proxy["router_url"] == "http://127.0.0.1:4100"
+
+
+def test_review_mode_gives_pi_s_switchyard_entry_the_served_family_s_thinking_levels(
+        monkeypatch, tmp_path):
+    """Without them pi shows "thinking off" on the Switchyard route and sends no level, and
+    both tiers think at their own defaults (on the box, 2026-12-10: 8,192 reasoning tokens
+    each, then `length`)."""
+    from glq.tooling import pi_model_fields
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    glq_entry, router = r.pi
+    fields = pi_model_fields(ARETE)
+    assert fields["reasoning"] is True
+    assert router["model_fields"] == {sy.ROUTE_ID: fields}
+    assert glq_entry["model_fields"] == {ARETE: fields}
+
+
+def test_the_proxy_gets_the_capable_model_s_reasoning_block_from_the_catalog(monkeypatch,
+                                                                             tmp_path):
+    r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG])
+    assert r.proxies[0]["capable_reasoning"] == SY_REASONING
 
 
 def test_the_served_model_rates_through_systemone_with_reasoning_off(monkeypatch, tmp_path):
@@ -1612,6 +1636,9 @@ def test_pi_gets_a_switchyard_provider_beside_the_glq_one(monkeypatch, tmp_path)
     assert router["compat"] == sy.PI_COMPAT
     assert router["context_window"] == 65536
     assert router["max_tokens"] == configure.pi_max_tokens(65536)
+    # In judge mode pi talks to Switchyard directly: nothing could turn Arete's switches into
+    # OpenRouter's, so the entry declares no levels.
+    assert not router.get("model_fields")
 
 
 def test_pi_s_window_is_the_smaller_of_the_two_models(monkeypatch, tmp_path):
@@ -1619,7 +1646,7 @@ def test_pi_s_window_is_the_smaller_of_the_two_models(monkeypatch, tmp_path):
     compacts at that window; past it the OpenRouter model would refuse the turn."""
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
                                                 "--max-model-len", "65536", *JUDGE],
-                        catalog=("ok", 32_768, True))
+                        catalog=("ok", 32_768, True, None))
     assert r.pi[-1]["context_window"] == 32_768
     assert _routes(r)["routes"]["switchyard"]["context_window"] == 32_768
 
@@ -1627,7 +1654,7 @@ def test_pi_s_window_is_the_smaller_of_the_two_models(monkeypatch, tmp_path):
 def test_pi_s_window_is_the_smaller_of_the_two_models_in_review_mode_too(monkeypatch, tmp_path):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
                                                 "--max-model-len", "65536"],
-                        catalog=("ok", 32_768, True))
+                        catalog=("ok", 32_768, True, None))
     assert r.pi[-1]["context_window"] == 32_768
     assert {v["context_window"] for v in _routes(r)["routes"].values()} == {32_768}
 
@@ -1731,7 +1758,7 @@ def test_the_router_cannot_take_vllm_s_port(monkeypatch, tmp_path, capsys):
 
 def test_a_model_openrouter_does_not_list_is_refused(monkeypatch, tmp_path, capsys):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
-                        catalog=("missing", None, False))
+                        catalog=("missing", None, False, None))
     _refused(r, capsys, SY_SLUG, "openrouter.ai/models")
     assert r.made == []
 
@@ -1740,17 +1767,19 @@ def test_a_model_without_tool_calling_is_refused(monkeypatch, tmp_path, capsys):
     """pi sends tools on every turn; a capable tier that cannot take them fails every task it
     is given."""
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG],
-                        catalog=("ok", 128_000, False))
+                        catalog=("ok", 128_000, False, None))
     _refused(r, capsys, SY_SLUG, "tool")
 
 
 def test_an_unreachable_catalog_warns_and_goes_on(monkeypatch, tmp_path, capsys):
     r = _run_switchyard(monkeypatch, tmp_path, ["--switchyard", "--switchyard-model", SY_SLUG,
                                                 "--max-model-len", "65536"],
-                        catalog=("unreachable", None, False))
+                        catalog=("unreachable", None, False, None))
     assert r.rc == 0
-    assert "could not check" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "could not check" in err and "thinking level" in err
     assert r.pi[-1]["context_window"] == 65536
+    assert r.proxies[0]["capable_reasoning"] is None
 
 
 def test_a_failed_dry_run_stops_before_vllm_with_switchyard_s_words(monkeypatch, tmp_path,
@@ -1849,6 +1878,10 @@ def test_your_own_review_routes_are_served_with_your_threshold(monkeypatch, tmp_
     assert r.rc == 0, r.raised
     assert str(r.routers[0]["config"]) == str(mine) and mine.read_text() == MY_REVIEW_ROUTES
     assert r.proxies[0]["policy"].threshold == 0.8
+    # Your file names its own capable target, which glq-code cannot look up: pi's entry has no
+    # levels and the proxy no catalog block, as before.
+    assert not r.pi[-1].get("model_fields")
+    assert r.proxies[0].get("capable_reasoning") is None
     assert r.pi[-1]["context_window"] == 32768
 
 

@@ -97,6 +97,19 @@ threshold goes to OpenRouter, tool calls and all.
     a hard task can take longer than that.
   - When you interrupt pi mid-turn, the proxy closes the local request, so vLLM stops
     generating, and nothing goes to OpenRouter.
+  - **Thinking level.** In review mode the `switchyard` entry carries the served family's
+    thinking levels, as the `glq` entry does, so pi's `/thinking` works there too:
+    - the local model gets pi's own fields as pi sends them (for Arete, the chat template's
+      `enable_thinking` and `reasoning_effort`);
+    - the OpenRouter model gets OpenRouter's `reasoning` field instead, at the nearest effort its
+      catalog entry lists, a tie going to the higher one. For
+      `deepseek/deepseek-v4.1-flash-1017`, which lists none / low / high / max: off → none,
+      low → low, medium → high, xhigh → max;
+    - if OpenRouter's catalog cannot be read, the OpenRouter model keeps its own default.
+
+    Judge mode and a routes file of your own (`--switchyard-config`) have nothing to translate
+    pi's fields for OpenRouter, so their entry has no levels: pi shows "off" there, and each
+    model thinks at its own default.
 - **Seeing what was routed:** when pi exits, glq-code prints:
   - how many calls each tier answered;
   - in review mode, how many answers were rated, kept and handed on, and how many turns were
