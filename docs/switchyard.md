@@ -57,6 +57,28 @@ How a turn is decided (review mode, the default):
   it. A turn counts as stuck when:
   - it calls one tool with the same arguments 3 times; or
   - the rater calls it stuck twice in a row (asked from step 8, every 4 steps).
+- **Asking for it.** Before the local model starts on a message of yours, the rater is asked
+  whether that message asks for the capable model: for example "let the capable model review
+  the code", or a request for the hosted, stronger or bigger model, or for OpenRouter.
+  - The rater sees that message alone, not the conversation.
+  - At P(yes) of 0.5 or above, the whole turn goes to the OpenRouter model and the local model
+    is not called. The OpenRouter model gets the full conversation and pi's tools, so it can
+    read what the local model wrote.
+  - This costs one rating per message you send, tool steps excluded. A rating that fails keeps
+    the turn local.
+  - pi's own summary requests (compaction) are not rated: pi sends them without tools, and an
+    ask quoted inside one would read as a new one.
+  - On 20 labelled messages (10 asks, 10 near misses), at the 0.5 bar:
+    - clef-flash GLQ 4 bpw was right 18 times and caught every ask;
+    - Arete-27B rating itself was right 17 times (3 bpw) and 18 times (4 bpw). It missed
+      "capable model: write unit tests …" and "This is too hard for you, let the capable model
+      do it."
+    - "Let the capable model review the code." went on with all three.
+    - One rating took about 120 ms on clef and 350 ms on Arete.
+
+    Measured on one RTX PRO 4500 with vLLM 0.35.0. The counts include a compaction-shaped
+    message, which glq-code no longer rates
+    (`benchmarks/switchyard_glq_code/RATE_REQUESTS.md`).
 - **Once a turn goes to OpenRouter it stays there** until your next message, which starts on the
   local model again.
 - **A rating that fails** (an HTTP error, a timeout, a first token that is not a label) keeps the
@@ -113,7 +135,7 @@ threshold goes to OpenRouter, tool calls and all.
 - **Seeing what was routed:** when pi exits, glq-code prints:
   - how many calls each tier answered;
   - in review mode, how many answers were rated, kept and handed on, and how many turns were
-    handed on as stuck;
+    handed on as stuck or at your request;
   - in judge mode, how often the judge was asked.
 - **Logs:** Switchyard logs every routed call to `~/.glq/switchyard/routing.jsonl`. The review
   logs each decision, as numbers only (P, label mass, ms, decision), to

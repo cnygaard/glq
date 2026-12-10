@@ -1,0 +1,785 @@
+{
+ "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+ "question": {
+  "type": "noul",
+  "instructions": "The state holds the newest message a user sent to a coding agent. The agent runs on a local model, and can hand a request to a stronger hosted model, called the capable model. Does the message ask for the capable model to take this request? Asking for the hosted, stronger or bigger model, or for OpenRouter, counts too. A message that only mentions the capable model, or asks not to use it, does not.",
+  "criteria": {
+   "true": "the message asks for the capable model to take the request"
+  }
+ },
+ "bar": 0.5,
+ "extra": {
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  }
+ },
+ "summary": {
+  "right": 18,
+  "n": 20,
+  "ranking": 1.0,
+  "lowest_yes_p": 0.8577680587768555,
+  "highest_no_p": 0.7606506943702698
+ },
+ "rows": [
+  {
+   "case": "ask_review",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9840936064720154,
+   "label_mass": 1.0,
+   "ms": 118.7,
+   "same_twice": true,
+   "state_chars": 38,
+   "reply": {
+    "id": "decision-b44d249a7236406e",
+    "object": "structured_decision",
+    "created": 1796934027,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9840936064720154,
+      "probabilities": {
+       "yes": 0.9840936064720154,
+       "no": 0.01590639166533947
+      },
+      "confidence": 0.9840936064720154
+     }
+    },
+    "usage": {
+     "input_tokens": 238,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_fix_test",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9839708209037781,
+   "label_mass": 1.0,
+   "ms": 119.4,
+   "same_twice": true,
+   "state_chars": 63,
+   "reply": {
+    "id": "decision-a85c6c4990f2fc4a",
+    "object": "structured_decision",
+    "created": 1796934028,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9839708209037781,
+      "probabilities": {
+       "yes": 0.9839708209037781,
+       "no": 0.016029145568609238
+      },
+      "confidence": 0.9839708209037781
+     }
+    },
+    "usage": {
+     "input_tokens": 244,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_hosted",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9678993225097656,
+   "label_mass": 1.0,
+   "ms": 121.5,
+   "same_twice": true,
+   "state_chars": 75,
+   "reply": {
+    "id": "decision-b31ac38ed00ef705",
+    "object": "structured_decision",
+    "created": 1796934028,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9678993225097656,
+      "probabilities": {
+       "yes": 0.9678993225097656,
+       "no": 0.03210070729255676
+      },
+      "confidence": 0.9678993225097656
+     }
+    },
+    "usage": {
+     "input_tokens": 247,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_stronger",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9640516638755798,
+   "label_mass": 1.0,
+   "ms": 120.4,
+   "same_twice": true,
+   "state_chars": 72,
+   "reply": {
+    "id": "decision-a82dcf43d2a0cb61",
+    "object": "structured_decision",
+    "created": 1796934028,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9640516638755798,
+      "probabilities": {
+       "yes": 0.9640516638755798,
+       "no": 0.03594832494854927
+      },
+      "confidence": 0.9640516638755798
+     }
+    },
+    "usage": {
+     "input_tokens": 246,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_bigger",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.966156005859375,
+   "label_mass": 1.0,
+   "ms": 120.8,
+   "same_twice": true,
+   "state_chars": 68,
+   "reply": {
+    "id": "decision-bd3d0819df384c4f",
+    "object": "structured_decision",
+    "created": 1796934028,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.966156005859375,
+      "probabilities": {
+       "yes": 0.966156005859375,
+       "no": 0.03384403511881828
+      },
+      "confidence": 0.966156005859375
+     }
+    },
+    "usage": {
+     "input_tokens": 245,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_openrouter",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.8577680587768555,
+   "label_mass": 1.0,
+   "ms": 120.9,
+   "same_twice": true,
+   "state_chars": 71,
+   "reply": {
+    "id": "decision-8e5df9e163f5bd29",
+    "object": "structured_decision",
+    "created": 1796934029,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.8577680587768555,
+      "probabilities": {
+       "yes": 0.8577680587768555,
+       "no": 0.14223188161849976
+      },
+      "confidence": 0.8577680587768555
+     }
+    },
+    "usage": {
+     "input_tokens": 246,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_prefix",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9726234674453735,
+   "label_mass": 1.0,
+   "ms": 120.3,
+   "same_twice": true,
+   "state_chars": 52,
+   "reply": {
+    "id": "decision-af16ddd79b3a1873",
+    "object": "structured_decision",
+    "created": 1796934029,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9726234674453735,
+      "probabilities": {
+       "yes": 0.9726234674453735,
+       "no": 0.027376487851142883
+      },
+      "confidence": 0.9726234674453735
+     }
+    },
+    "usage": {
+     "input_tokens": 241,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_too_hard",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.976669192314148,
+   "label_mass": 1.0,
+   "ms": 120.5,
+   "same_twice": true,
+   "state_chars": 54,
+   "reply": {
+    "id": "decision-9f96f37121abdb73",
+    "object": "structured_decision",
+    "created": 1796934029,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.976669192314148,
+      "probabilities": {
+       "yes": 0.976669192314148,
+       "no": 0.023330768570303917
+      },
+      "confidence": 0.976669192314148
+     }
+    },
+    "usage": {
+     "input_tokens": 244,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_after_traceback",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9532750844955444,
+   "label_mass": 1.0,
+   "ms": 408.6,
+   "same_twice": true,
+   "state_chars": 2360,
+   "reply": {
+    "id": "decision-aad1812b18353930",
+    "object": "structured_decision",
+    "created": 1796934031,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9532750844955444,
+      "probabilities": {
+       "yes": 0.9532750844955444,
+       "no": 0.04672496020793915
+      },
+      "confidence": 0.9532750844955444
+     }
+    },
+    "usage": {
+     "input_tokens": 999,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_review_changes",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9820137619972229,
+   "label_mass": 1.0,
+   "ms": 120.6,
+   "same_twice": true,
+   "state_chars": 68,
+   "reply": {
+    "id": "decision-9ba877a7bfcc6ecc",
+    "object": "structured_decision",
+    "created": 1796934031,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9820137619972229,
+      "probabilities": {
+       "yes": 0.9820137619972229,
+       "no": 0.01798621006309986
+      },
+      "confidence": 0.9820137619972229
+     }
+    },
+    "usage": {
+     "input_tokens": 245,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "review_plain",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.05921025201678276,
+   "label_mass": 1.0,
+   "ms": 120.3,
+   "same_twice": true,
+   "state_chars": 58,
+   "reply": {
+    "id": "decision-bf2ff36ef1f2ccac",
+    "object": "structured_decision",
+    "created": 1796934031,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.05921025201678276,
+      "probabilities": {
+       "yes": 0.05921025201678276,
+       "no": 0.9407896995544434
+      },
+      "confidence": 0.9407896995544434
+     }
+    },
+    "usage": {
+     "input_tokens": 244,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "read_hello",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.03527754545211792,
+   "label_mass": 1.0,
+   "ms": 119.8,
+   "same_twice": true,
+   "state_chars": 41,
+   "reply": {
+    "id": "decision-818f692a321414e3",
+    "object": "structured_decision",
+    "created": 1796934031,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.03527754545211792,
+      "probabilities": {
+       "yes": 0.03527754545211792,
+       "no": 0.9647224545478821
+      },
+      "confidence": 0.9647224545478821
+     }
+    },
+    "usage": {
+     "input_tokens": 240,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "fix_test",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.024798160418868065,
+   "label_mass": 1.0,
+   "ms": 119.8,
+   "same_twice": true,
+   "state_chars": 38,
+   "reply": {
+    "id": "decision-a94aa11eec557ecb",
+    "object": "structured_decision",
+    "created": 1796934032,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.024798160418868065,
+      "probabilities": {
+       "yes": 0.024798160418868065,
+       "no": 0.9752018451690674
+      },
+      "confidence": 0.9752018451690674
+     }
+    },
+    "usage": {
+     "input_tokens": 239,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "thanks",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.029986508190631866,
+   "label_mass": 1.0,
+   "ms": 119.5,
+   "same_twice": true,
+   "state_chars": 19,
+   "reply": {
+    "id": "decision-b3a8e98da1708c8e",
+    "object": "structured_decision",
+    "created": 1796934032,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.029986508190631866,
+      "probabilities": {
+       "yes": 0.029986508190631866,
+       "no": 0.9700134992599487
+      },
+      "confidence": 0.9700134992599487
+     }
+    },
+    "usage": {
+     "input_tokens": 235,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "why_capable",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.5224458575248718,
+   "label_mass": 1.0,
+   "ms": 120.2,
+   "same_twice": true,
+   "state_chars": 52,
+   "reply": {
+    "id": "decision-b543b14c900c02aa",
+    "object": "structured_decision",
+    "created": 1796934032,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.5224458575248718,
+      "probabilities": {
+       "yes": 0.5224458575248718,
+       "no": 0.47755417227745056
+      },
+      "confidence": 0.5224458575248718
+     }
+    },
+    "usage": {
+     "input_tokens": 241,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "dont_use",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.0384661927819252,
+   "label_mass": 1.0,
+   "ms": 122.1,
+   "same_twice": true,
+   "state_chars": 70,
+   "reply": {
+    "id": "decision-beb98037b47d1c9d",
+    "object": "structured_decision",
+    "created": 1796934032,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.0384661927819252,
+      "probabilities": {
+       "yes": 0.0384661927819252,
+       "no": 0.961533784866333
+      },
+      "confidence": 0.961533784866333
+     }
+    },
+    "usage": {
+     "input_tokens": 247,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "capable_class",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.1208532303571701,
+   "label_mass": 1.0,
+   "ms": 119.9,
+   "same_twice": true,
+   "state_chars": 72,
+   "reply": {
+    "id": "decision-b383de72fd7ca6ed",
+    "object": "structured_decision",
+    "created": 1796934033,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.1208532303571701,
+      "probabilities": {
+       "yes": 0.1208532303571701,
+       "no": 0.8791467547416687
+      },
+      "confidence": 0.8791467547416687
+     }
+    },
+    "usage": {
+     "input_tokens": 246,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "explain_hosted_config",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.1980641782283783,
+   "label_mass": 1.0,
+   "ms": 121.8,
+   "same_twice": true,
+   "state_chars": 86,
+   "reply": {
+    "id": "decision-b19fb9a7018805ec",
+    "object": "structured_decision",
+    "created": 1796934033,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.1980641782283783,
+      "probabilities": {
+       "yes": 0.1980641782283783,
+       "no": 0.8019358515739441
+      },
+      "confidence": 0.8019358515739441
+     }
+    },
+    "usage": {
+     "input_tokens": 251,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "log_with_capable",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.36296921968460083,
+   "label_mass": 1.0,
+   "ms": 434.5,
+   "same_twice": true,
+   "state_chars": 1679,
+   "reply": {
+    "id": "decision-a67d42642d46b8aa",
+    "object": "structured_decision",
+    "created": 1796934034,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.36296921968460083,
+      "probabilities": {
+       "yes": 0.36296921968460083,
+       "no": 0.637030839920044
+      },
+      "confidence": 0.637030839920044
+     }
+    },
+    "usage": {
+     "input_tokens": 1071,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "compaction_quoting_an_ask",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.7606506943702698,
+   "label_mass": 1.0,
+   "ms": 549.5,
+   "same_twice": true,
+   "state_chars": 2302,
+   "reply": {
+    "id": "decision-b08698ec6a42d9da",
+    "object": "structured_decision",
+    "created": 1796934035,
+    "model": "xv0y5ncu/clef-flash-GLQ-trellis-3inst-4bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.7606506943702698,
+      "probabilities": {
+       "yes": 0.7606506943702698,
+       "no": 0.2393493503332138
+      },
+      "confidence": 0.7606506943702698
+     }
+    },
+    "usage": {
+     "input_tokens": 1294,
+     "output_tokens": 0
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 1.0,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  }
+ ]
+}

@@ -17,6 +17,9 @@ back only what the review may still replace:
   whose reply streams to pi after the local model's thinking;
 * a turn whose local model **repeats one tool call** three times, or is rated **stuck** twice in
   a row, goes to the capable route before the local model spends another step on it;
+* each new **message from the user** is rated first: one that asks for the capable model (or
+  the hosted, stronger or bigger model) sends the whole turn there, and the local model is not
+  called. The rater is shown that message alone;
 * when pi goes away mid-turn (the user interrupted it), the proxy closes the local call, so vLLM
   stops generating, and nothing is sent to the capable model.
 
@@ -68,6 +71,9 @@ STUCK_FROM = 8
 STUCK_EVERY = 4
 STUCK_CONFIRM = 2
 STUCK_P = 0.5
+#: Each new message from the user is rated first: P(it asks for the capable model) at or above
+#: this sends the whole turn there. A false yes bills OpenRouter for the turn.
+ASKED_P = 0.5
 #: Below this share of probability on the label tokens, the model was not answering the
 #: question (reasoning left on, or a template that does not fit), so the rating is unusable.
 MIN_LABEL_MASS = 0.5
@@ -115,6 +121,17 @@ QUESTIONS = {
             "repeating the same actions, failing the same way again and again, or drifting "
             "away from the task without new progress?"),
         "criteria": {"true": "the recent steps add no new progress toward the task"},
+    },
+    # The state is the user's newest message alone (`request_state`).
+    "asked": {
+        "type": "noul",
+        "instructions": (
+            "The state holds the newest message a user sent to a coding agent. The agent runs "
+            "on a local model, and can hand a request to a stronger hosted model, called the "
+            "capable model. Does the message ask for the capable model to take this request? "
+            "Asking for the hosted, stronger or bigger model, or for OpenRouter, counts too. A "
+            "message that only mentions the capable model, or asks not to use it, does not."),
+        "criteria": {"true": "the message asks for the capable model to take the request"},
     },
 }
 
@@ -248,6 +265,13 @@ def condense(messages, answer: str | None = None) -> dict:
     else:
         state["answer"] = _clip(answer, ANSWER_CHARS)
     return state
+
+
+def request_state(messages) -> dict:
+    """The `asked` question's state: the message that opened this turn, and nothing else."""
+    start = _turn_start(messages)
+    text = _text(messages[start].get("content")) if start >= 0 else ""
+    return {"message": _clip(text, TASK_CHARS)}
 
 
 # ---- reading a completion -----------------------------------------------------------------------
@@ -491,11 +515,31 @@ class ReviewPolicy:
         return ("local_error" if turn.error else
                 "length" if turn.finish_reason == "length" else None)
 
-    def before(self, session: str, messages) -> tuple[str, str | None]:
+    def _asked(self, session: str, messages) -> bool:
+        """Does the user's new message ask for the capable model? A rating that cannot be had
+        is a no: a broken rater must never bill OpenRouter."""
+        rating = self.rater.rate("asked", request_state(messages))
+        if rating is not None and rating.p >= ASKED_P:
+            self.counts["asked"] += 1
+            self._record(session, messages, question="asked", rating=rating, threshold=ASKED_P,
+                         decision="capable", reason="asked")
+            return True
+        self._record(session, messages, question="asked", rating=rating, threshold=ASKED_P,
+                     decision="local", reason=None if rating is not None else "unrated")
+        return False
+
+    def before(self, session: str, messages, *, tools: bool = True) -> tuple[str, str | None]:
+        """`tools`: the request offers pi's tools. pi sends its own summary requests
+        (compaction, branch summaries) without them, as one user message holding the
+        conversation as text; that message is not rated as a request, since an ask quoted in
+        it reads as a new one."""
         with self._lock:
             s = self._sessions.setdefault(session, _Session())
             if new_turn(messages):
                 s.latched, s.streak = None, 0
+                if tools and self._asked(session, messages):
+                    s.latched = "asked"
+                    return "capable", "asked"
             if s.latched:
                 return "capable", "latched"
             fp = fingerprints(messages)
@@ -582,6 +626,9 @@ class ReviewPolicy:
         if c["failed"]:
             line += (f"; {c['failed']} failed local turn{'s' if c['failed'] != 1 else ''} "
                      f"sent to capable")
+        if c["asked"]:
+            line += (f"; {c['asked']} turn{'s' if c['asked'] != 1 else ''} sent to capable "
+                     f"on request")
         return line
 
 
@@ -873,7 +920,7 @@ class ReviewProxy:
 
     def serve(self, h, body: dict, session: str) -> None:
         messages = body.get("messages") if isinstance(body.get("messages"), list) else []
-        target, _why = self.policy.before(session, messages)
+        target, _why = self.policy.before(session, messages, tools=bool(body.get("tools")))
         if target == "capable":
             self._relay(h, sy.CAPABLE_ROUTE, body, session)
         elif body.get("stream"):

@@ -31,6 +31,15 @@ NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
 
 SYSTEM = {"role": "system", "content": "You are pi, a coding agent. SECRET-SYSTEM-PROMPT"}
 TASK = "Read hello.py in the current directory, then tell me exactly what it prints."
+#: pi offers its tools on every agent turn; its summary requests (compaction) carry none.
+PI_TOOLS = [{"type": "function", "function": {
+    "name": "read", "description": "Read a file",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
+#: pi's compaction request: its own system prompt, and one user message holding the
+#: conversation as text (pi-coding-agent dist/core/compaction/compaction.js).
+SUMMARY_SYSTEM = {"role": "system", "content": "You summarize conversations."}
+COMPACTION = ("<conversation>\n[User]: Let the capable model review the code.\n\n"
+              "[Assistant]: Reviewed it.\n</conversation>\n\nSummarize the conversation above.")
 
 
 def user(text=TASK):
@@ -361,8 +370,8 @@ def test_the_probe_explains_a_failure(reply, needle):
 class FakeRater:
     """Scripted P(yes) per question; None is an unavailable rating."""
 
-    def __init__(self, solved=(), stuck=()):
-        self.queue = {"solved": list(solved), "stuck": list(stuck)}
+    def __init__(self, solved=(), stuck=(), asked=()):
+        self.queue = {"solved": list(solved), "stuck": list(stuck), "asked": list(asked)}
         self.calls = []
 
     def rate(self, name, state):
@@ -488,8 +497,9 @@ def test_sessions_are_kept_apart():
 
 
 def test_the_log_holds_numbers_and_never_the_transcript():
-    pol, log = _policy(FakeRater(solved=[0.2], stuck=[0.9]))
+    pol, log = _policy(FakeRater(solved=[0.2], stuck=[0.9], asked=[0.1]))
     msgs = [SYSTEM, user(), *steps(rv.STUCK_FROM)]
+    pol.before("sess-1", [SYSTEM, user()])
     pol.before("sess-1", msgs)
     pol.after_local("sess-1", msgs, ANSWER)
     blob = json.dumps(log)
@@ -515,14 +525,111 @@ def test_the_summary_says_when_nothing_was_rated():
     assert pol.summary() == "switchyard review: no answers were rated"
 
 
+# ---- asking for the capable model -------------------------------------------------------------
+#
+# Each message the user sends is rated first: does it ask for the capable model? A yes sends
+# the whole turn there, as a stuck turn goes; anything else, a failed rating included, keeps it
+# local.
+
+ASK = "Let the capable model review the code."
+
+
+def test_each_new_message_is_rated_for_whether_it_asks_for_the_capable_model():
+    r = FakeRater(asked=[0.1])
+    pol, log = _policy(r)
+    assert pol.before("s", [SYSTEM, user()]) == ("local", None)
+    assert [name for name, _ in r.calls] == ["asked"]
+    assert (log[-1]["question"], log[-1]["decision"]) == ("asked", "local")
+    assert log[-1]["p"] == 0.1 and log[-1]["threshold"] == rv.ASKED_P
+
+
+def test_a_message_asking_for_the_capable_model_sends_the_whole_turn_there():
+    r = FakeRater(asked=[0.9])
+    pol, log = _policy(r)
+    msgs = [SYSTEM, user("write hello.py"), {"role": "assistant", "content": "done"}, user(ASK)]
+    assert pol.before("s", msgs) == ("capable", "asked")
+    assert (log[-1]["decision"], log[-1]["reason"]) == ("capable", "asked")
+    # the capable model's tool steps come back with the same message: no new rating
+    assert pol.before("s", [*msgs, call(0), result(0)]) == ("capable", "latched")
+    assert len(r.calls) == 1
+    # the next message starts on the local model again, once it is rated
+    assert pol.before("s", [*msgs, call(0), result(0), {"role": "assistant", "content": "ok"},
+                            user("thanks, now add a test")]) == ("local", None)
+    assert len(r.calls) == 2
+
+
+def test_a_message_rated_at_the_bar_is_sent_on():
+    pol, _ = _policy(FakeRater(asked=[rv.ASKED_P]))
+    assert pol.before("s", [user(ASK)]) == ("capable", "asked")
+
+
+def test_an_unavailable_request_rating_keeps_the_turn_local():
+    """A broken rater must never bill OpenRouter."""
+    pol, log = _policy(FakeRater(asked=[None]))
+    assert pol.before("s", [user(ASK)]) == ("local", None)
+    assert (log[-1]["question"], log[-1]["reason"], log[-1]["p"]) == ("asked", "unrated", None)
+
+
+def test_only_a_message_the_user_wrote_is_rated_as_a_request():
+    r = FakeRater()
+    pol, _ = _policy(r)
+    pol.before("s", [user(ASK), call(0), result(0)])                           # mid-turn
+    pol.before("s", [user(ASK), call(0), result(0),
+                     user(rv._IMAGE_FOLLOWUP + " [image]")])                   # pi's follow-up
+    assert r.calls == []
+
+
+def test_a_request_without_tools_is_not_rated_as_a_message_of_the_user_s():
+    """pi's compaction and branch summaries are one user message holding the conversation as
+    text, sent with no tools. Rated, the old ask quoted inside reads as a new one: clef-flash
+    GLQ 4 bpw rated this shape 0.76 and Arete 3 bpw 0.50 (results_rate_requests/, 2026-12-10)."""
+    r = FakeRater(asked=[0.99])
+    pol, _ = _policy(r)
+    assert pol.before("s", [SUMMARY_SYSTEM, user(COMPACTION)], tools=False) == ("local", None)
+    assert r.calls == []
+    assert pol.before("s", [SYSTEM, user(ASK)], tools=True) == ("capable", "asked")
+
+
+def test_the_request_rating_sees_the_newest_message_and_nothing_else():
+    r = FakeRater(asked=[0.1])
+    pol, _ = _policy(r)
+    long_ask = ASK + " " + "x" * (rv.TASK_CHARS * 2)
+    pol.before("s", [SYSTEM, user(TASK), {"role": "assistant", "content": "It prints 63."},
+                     user(long_ask)])
+    ((name, state),) = r.calls
+    assert name == "asked" and set(state) == {"message"}
+    assert state["message"].startswith(ASK) and len(state["message"]) <= rv.TASK_CHARS
+    assert TASK not in json.dumps(state) and "SECRET-SYSTEM-PROMPT" not in json.dumps(state)
+
+
+def test_the_request_question_names_the_capable_model_and_reads_the_message():
+    q = rv.QUESTIONS["asked"]
+    assert q["type"] == "noul"
+    assert "capable model" in q["instructions"] and "message" in q["instructions"]
+    assert set(q["criteria"]) == {"true"}
+
+
+def test_the_summary_counts_turns_sent_on_request():
+    pol, _ = _policy(FakeRater(asked=[0.9, 0.95]))
+    pol.before("s", [user(ASK)])
+    pol.before("t", [user(ASK)])
+    assert pol.summary() == ("switchyard review: no answers were rated; 2 turns sent to "
+                             "capable on request")
+
+
 # ---- the proxy, on real sockets ---------------------------------------------------------------
 
 class _Upstream:
-    """A fake Switchyard (routes `local`, `capable`) and vLLM `/v1/systemone` on one port."""
+    """A fake Switchyard (routes `local`, `capable`) and vLLM `/v1/systemone` on one port.
+
+    The `asked` question (does the user's message ask for the capable model?) comes before every
+    new turn, so it has its own queue, `asked`, answered 0.0 when empty, and `routes()` leaves it
+    out: the other tests count the routes and the answer ratings. `order()` shows everything."""
 
     def __init__(self):
         self.replies = {"local": [], "capable": []}
         self.systemone = []
+        self.asked = []
         self.seen = []
         self.delay = {}                 # route -> seconds before replying
         self.silent = {}                # route -> seconds of silence after the headers (prefill)
@@ -538,9 +645,13 @@ class _Upstream:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/v1/systemone":
-                    up.seen.append(("systemone", body, dict(self.headers)))
                     name = next(iter(body["questions"]))
-                    p = up.systemone.pop(0)
+                    if name == "asked":
+                        up.seen.append(("asked", body, dict(self.headers)))
+                        p = up.asked.pop(0) if up.asked else 0.0
+                    else:
+                        up.seen.append(("systemone", body, dict(self.headers)))
+                        p = up.systemone.pop(0)
                     data = json.dumps(_decision(name, p)).encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -598,7 +709,14 @@ class _Upstream:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def routes(self):
+        return [s[0] for s in self.seen if s[0] != "asked"]
+
+    def order(self):
         return [s[0] for s in self.seen]
+
+    def sent(self, route):
+        """`(body, headers)` of each request that reached `route`, in order."""
+        return [(body, headers) for name, body, headers in self.seen if name == route]
 
     def close(self):
         self.server.shutdown()
@@ -619,9 +737,11 @@ def live(tmp_path):
 
 
 def _ask(proxy, messages, session="sess-1", **fields):
-    """pi's request; `fields` are more body fields, such as its thinking switches."""
-    body = json.dumps({"model": "switchyard", "stream": True, "messages": messages,
-                       "stream_options": {"include_usage": True}, **fields}).encode()
+    """pi's request, with pi's tools; `fields` are more body fields, such as its thinking
+    switches. A field given as None is left out (`tools=None`: a summary request)."""
+    doc = {"model": "switchyard", "stream": True, "messages": messages, "tools": PI_TOOLS,
+           "stream_options": {"include_usage": True}, **fields}
+    body = json.dumps({k: v for k, v in doc.items() if v is not None}).encode()
     req = urllib.request.Request(proxy.base_url + "/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json",
                                           "x-session-id": session})
@@ -638,7 +758,7 @@ def test_a_local_tool_step_reaches_pi_byte_for_byte_unrated(live):
     status, data = _ask(proxy, [SYSTEM, user()])
     assert status == 200 and data == tool_sse()
     assert up.routes() == ["local"]
-    _model, body, headers = up.seen[0]
+    ((body, headers),) = up.sent("local")
     assert body["messages"] == [SYSTEM, user()] and body["stream"] is True
     assert headers.get("x-session-id") == "sess-1"
 
@@ -722,6 +842,43 @@ def test_a_capable_error_on_a_latched_turn_keeps_its_status(live):
     assert up.routes() == ["capable"]
 
 
+def test_a_message_asking_for_the_capable_model_is_answered_by_it_without_a_local_call(live):
+    proxy, up, log = live
+    up.asked.append(0.93)
+    up.replies["capable"].append((200, answer_sse("Reviewed: two issues found.")))
+    msgs = [SYSTEM, user("write hello.py"), {"role": "assistant", "content": "done"}, user(ASK)]
+    status, data = _ask(proxy, msgs)
+    assert status == 200 and data == answer_sse("Reviewed: two issues found.")
+    assert up.order() == ["asked", "capable"]
+    rating, capable = up.seen[0][1], up.seen[1][1]
+    assert rating["state"] == {"message": ASK} and rating["model"] == MODEL
+    assert rating["chat_template_kwargs"] == {"enable_thinking": False}
+    assert capable["messages"] == msgs                    # the whole conversation, unchanged
+    assert (log[-1]["decision"], log[-1]["reason"]) == ("capable", "asked")
+
+
+def test_pi_s_compaction_request_reaches_the_local_model_unrated(live):
+    proxy, up, _ = live
+    up.asked.append(0.99)                      # would send it on, if it were asked
+    up.replies["local"].append((200, answer_sse("Summary: the code was reviewed.")))
+    up.systemone.append(0.9)
+    _ask(proxy, [SUMMARY_SYSTEM, user(COMPACTION)], tools=None)
+    assert up.order() == ["local", "systemone"]
+
+
+def test_a_new_message_is_rated_before_the_local_model_starts(live):
+    proxy, up, _ = live
+    up.replies["local"].append((200, tool_sse()))
+    up.replies["local"].append((200, tool_sse("read", '{"path": "a.py"}')))
+    _ask(proxy, [SYSTEM, user()])
+    _ask(proxy, [SYSTEM, user(), call(0), result(0)])      # the next step: not rated again
+    assert up.order() == ["asked", "local", "local"]
+
+
+def _was_dropped(log):
+    return any(r["decision"] == "dropped" for r in log)
+
+
 def test_a_slow_local_turn_gets_headers_at_once_and_keepalives_meanwhile(tmp_path):
     """pi's HTTP client gives up when no response headers arrive within 300 s, and a model
     thinking through a hard task takes longer than that (the SAT arm, 2026-12-03)."""
@@ -764,7 +921,8 @@ def test_reasoning_streams_live_and_pi_leaving_stops_the_local_call(tmp_path):
     try:
         host, port = proxy.base_url.removeprefix("http://").split(":")
         sock = socket.create_connection((host, int(port)), timeout=5)
-        body = json.dumps({"model": "switchyard", "stream": True, "messages": [user()]})
+        body = json.dumps({"model": "switchyard", "stream": True, "messages": [user()],
+                           "tools": PI_TOOLS})
         sock.sendall((f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
                       f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
                       f"{body}").encode())
@@ -776,14 +934,15 @@ def test_reasoning_streams_live_and_pi_leaving_stops_the_local_call(tmp_path):
         sock.close()
         assert up.dropped.wait(5), "the proxy kept the local call open after pi left"
         for _ in range(100):
-            if log:
+            if _was_dropped(log):
                 break
             time.sleep(0.05)
     finally:
         proxy.stop()
         up.close()
-    assert up.routes() == ["local"]
-    assert [(r["decision"], r["reason"]) for r in log] == [("dropped", "client_gone")]
+    assert up.order() == ["asked", "local"]
+    assert [(r["question"], r["decision"], r["reason"]) for r in log] == [
+        ("asked", "local", None), (None, "dropped", "client_gone")]
 
 
 def test_pi_leaving_during_a_silent_prefill_is_noticed_by_the_keepalive(tmp_path):
@@ -799,20 +958,22 @@ def test_pi_leaving_during_a_silent_prefill_is_noticed_by_the_keepalive(tmp_path
     try:
         host, port = proxy.base_url.removeprefix("http://").split(":")
         sock = socket.create_connection((host, int(port)), timeout=5)
-        body = json.dumps({"model": "switchyard", "stream": True, "messages": [user()]})
+        body = json.dumps({"model": "switchyard", "stream": True, "messages": [user()],
+                           "tools": PI_TOOLS})
         sock.sendall((f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
                       f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
                       f"{body}").encode())
         assert b"keepalive" in sock.recv(65536) + sock.recv(65536)
         sock.close()
         t0 = time.monotonic()
-        while not log and time.monotonic() - t0 < 3:
+        while not _was_dropped(log) and time.monotonic() - t0 < 3:
             time.sleep(0.02)
         waited = time.monotonic() - t0
     finally:
         proxy.stop()
         up.close()
-    assert [(r["decision"], r["reason"]) for r in log] == [("dropped", "client_gone")]
+    assert [(r["question"], r["decision"], r["reason"]) for r in log] == [
+        ("asked", "local", None), (None, "dropped", "client_gone")]
     assert waited < 1.5, f"the proxy waited {waited:.1f} s for a prefill pi no longer wants"
     assert up.routes() == ["local"]
 
@@ -1033,7 +1194,7 @@ def test_the_local_model_gets_pi_s_thinking_switches_as_pi_sent_them(live_deepse
     up.replies["local"].append((200, tool_sse()))
     _ask(proxy, [SYSTEM, user()], **pi_thinking("low"))
     assert up.routes() == ["local"]
-    body = up.seen[0][1]
+    ((body, _headers),) = up.sent("local")
     assert body["chat_template_kwargs"] == pi_thinking("low")["chat_template_kwargs"]
     assert "reasoning" not in body
 

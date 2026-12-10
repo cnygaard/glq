@@ -125,8 +125,9 @@ _EPILOG = """examples:
   glq-code --max-model-len 65536 -- -c   glq-code's own flags first, pi's after `--`
   glq-code --switchyard --switchyard-model <openrouter id>
                                          the local model answers first and rates its
-                                         own answer; a probably-wrong answer, or a
-                                         stuck turn, goes to the OpenRouter model
+                                         own answer; a probably-wrong answer, a
+                                         stuck turn, or a message asking for the
+                                         capable model goes to the OpenRouter model
                                          (needs OPENROUTER_API_KEY)
 
 Everything after `--` is handed to pi verbatim; run `pi --help` for its flags. Note they
@@ -454,8 +455,10 @@ def _review_banner(plan, router, *, model, cfg_path, window, rater=None, rater_s
         f"  the same request goes to {capable}, which keeps the turn until your next message.",
         f"  So does a turn that repeats one tool call {swr.REPEAT_LIMIT} times, or is rated "
         f"stuck {swr.STUCK_CONFIRM} times in a row",
-        f"  (asked from step {swr.STUCK_FROM}, every {swr.STUCK_EVERY} steps). A rating that "
-        f"fails keeps the local answer.",
+        f"  (asked from step {swr.STUCK_FROM}, every {swr.STUCK_EVERY} steps), or that opens "
+        f"with a message of yours",
+        f"  that asks for the capable model, as {who} rates it before the local model starts",
+        f"  (P(asked) >= {swr.ASKED_P}). A rating that fails keeps the local answer.",
         f"  router log: {sy.log_path()}   routing log: {sy.routing_log_path()}",
         f"  review log: {swr.log_path()}",
         f"  pi window: {window} tokens"]
@@ -540,8 +543,9 @@ def main(argv=None) -> int:
     # --switchyard-* flag is refused without it, rather than quietly ignored.
     p.add_argument("--switchyard", action="store_true",
                    help="route pi through NVIDIA's Switchyard: the served model answers first "
-                        "and rates its own answer, and a probably-wrong answer or a stuck turn "
-                        "goes to --switchyard-model on OpenRouter (billed there; needs "
+                        "and rates its own answer, and a probably-wrong answer, a stuck turn, "
+                        "or a message asking for the capable model goes to "
+                        "--switchyard-model on OpenRouter (billed there; needs "
                         "OPENROUTER_API_KEY and the switchyard component)")
     p.add_argument("--switchyard-mode", choices=sy.MODES, default=None,
                    help=f"review: the local model answers, then rates its answer through "

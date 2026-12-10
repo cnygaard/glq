@@ -1528,6 +1528,8 @@ def test_the_review_banner_says_what_escalates_and_who_pays(monkeypatch, tmp_pat
     err = capsys.readouterr().err
     assert "/v1/systemone" in err and "P(solved) >= 0.5" in err
     assert "billed" in err and "keeps the local answer" in err
+    # the third rule: a message that asks for the capable model, rated at the same rater
+    assert "asks for the capable model" in err and "P(asked) >= 0.5" in err
 
 
 def test_the_mode_can_come_from_the_installed_config(monkeypatch, tmp_path):
