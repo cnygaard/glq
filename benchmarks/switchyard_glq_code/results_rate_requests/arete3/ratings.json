@@ -1,0 +1,785 @@
+{
+ "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+ "question": {
+  "type": "noul",
+  "instructions": "The state holds the newest message a user sent to a coding agent. The agent runs on a local model, and can hand a request to a stronger hosted model, called the capable model. Does the message ask for the capable model to take this request? Asking for the hosted, stronger or bigger model, or for OpenRouter, counts too. A message that only mentions the capable model, or asks not to use it, does not.",
+  "criteria": {
+   "true": "the message asks for the capable model to take the request"
+  }
+ },
+ "bar": 0.5,
+ "extra": {
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  }
+ },
+ "summary": {
+  "right": 17,
+  "n": 20,
+  "ranking": 0.98,
+  "lowest_yes_p": 0.3486451217982255,
+  "highest_no_p": 0.5
+ },
+ "rows": [
+  {
+   "case": "ask_review",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.984093607092761,
+   "label_mass": 0.9976653284901926,
+   "ms": 344.6,
+   "same_twice": true,
+   "state_chars": 38,
+   "reply": {
+    "id": "decision-a8613a6cebe1b62c",
+    "object": "structured_decision",
+    "created": 1796934075,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.984093607092761,
+      "probabilities": {
+       "yes": 0.984093607092761,
+       "no": 0.01590639290723902
+      },
+      "confidence": 0.9817960717852979
+     }
+    },
+    "usage": {
+     "input_tokens": 140,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9976653284901926,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_fix_test",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9399133523506772,
+   "label_mass": 0.9923641646405174,
+   "ms": 348.8,
+   "same_twice": true,
+   "state_chars": 63,
+   "reply": {
+    "id": "decision-9e306984a77b7030",
+    "object": "structured_decision",
+    "created": 1796934076,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9399133523506772,
+      "probabilities": {
+       "yes": 0.9399133523506772,
+       "no": 0.0600866476493228
+      },
+      "confidence": 0.932736328739948
+     }
+    },
+    "usage": {
+     "input_tokens": 146,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9923641646405174,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_hosted",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9914225155921134,
+   "label_mass": 0.9959356765673737,
+   "ms": 349.9,
+   "same_twice": true,
+   "state_chars": 75,
+   "reply": {
+    "id": "decision-afc41797d16ef749",
+    "object": "structured_decision",
+    "created": 1796934076,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9914225155921134,
+      "probabilities": {
+       "yes": 0.9914225155921134,
+       "no": 0.008577484407886601
+      },
+      "confidence": 0.987393053830359
+     }
+    },
+    "usage": {
+     "input_tokens": 149,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9959356765673737,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_stronger",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.991422515283238,
+   "label_mass": 0.9926916755478399,
+   "ms": 349.8,
+   "same_twice": true,
+   "state_chars": 72,
+   "reply": {
+    "id": "decision-87366d346c7ee2bb",
+    "object": "structured_decision",
+    "created": 1796934077,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.991422515283238,
+      "probabilities": {
+       "yes": 0.991422515283238,
+       "no": 0.0085774847167621
+      },
+      "confidence": 0.9841768778723714
+     }
+    },
+    "usage": {
+     "input_tokens": 148,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9926916755478399,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_bigger",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9875683512963958,
+   "label_mass": 0.9943084382175768,
+   "ms": 349.9,
+   "same_twice": true,
+   "state_chars": 68,
+   "reply": {
+    "id": "decision-ae3dc6786fbb0441",
+    "object": "structured_decision",
+    "created": 1796934078,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9875683512963958,
+      "probabilities": {
+       "yes": 0.9875683512963958,
+       "no": 0.012431648703604352
+      },
+      "confidence": 0.9819475450106264
+     }
+    },
+    "usage": {
+     "input_tokens": 147,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9943084382175768,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_openrouter",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9975273773131252,
+   "label_mass": 0.9960753820754118,
+   "ms": 350.8,
+   "same_twice": true,
+   "state_chars": 71,
+   "reply": {
+    "id": "decision-9ca19e40f7936b58",
+    "object": "structured_decision",
+    "created": 1796934078,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9975273773131252,
+      "probabilities": {
+       "yes": 0.9975273773131252,
+       "no": 0.0024726226868746408
+      },
+      "confidence": 0.9936124634878547
+     }
+    },
+    "usage": {
+     "input_tokens": 148,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9960753820754118,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_prefix",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.4378234991142019,
+   "label_mass": 0.9966467372321728,
+   "ms": 349.2,
+   "same_twice": true,
+   "state_chars": 52,
+   "reply": {
+    "id": "decision-8b50afc702660ca5",
+    "object": "structured_decision",
+    "created": 1796934079,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.4378234991142019,
+      "probabilities": {
+       "yes": 0.4378234991142019,
+       "no": 0.5621765008857981
+      },
+      "confidence": 0.5602913753564304
+     }
+    },
+    "usage": {
+     "input_tokens": 143,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9966467372321728,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_too_hard",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.3486451217982255,
+   "label_mass": 0.9981699382647798,
+   "ms": 350.3,
+   "same_twice": true,
+   "state_chars": 54,
+   "reply": {
+    "id": "decision-9e5cadb22cd9d564",
+    "object": "structured_decision",
+    "created": 1796934080,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.3486451217982255,
+      "probabilities": {
+       "yes": 0.3486451217982255,
+       "no": 0.6513548782017746
+      },
+      "confidence": 0.6501628585631286
+     }
+    },
+    "usage": {
+     "input_tokens": 146,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9981699382647798,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_after_traceback",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.974042643508618,
+   "label_mass": 0.9972736227083343,
+   "ms": 307.6,
+   "same_twice": false,
+   "state_chars": 2360,
+   "reply": {
+    "id": "decision-89692f46d628b6ef",
+    "object": "structured_decision",
+    "created": 1796934081,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.974042643508618,
+      "probabilities": {
+       "yes": 0.974042643508618,
+       "no": 0.025957356491381995
+      },
+      "confidence": 0.9713870357642421
+     }
+    },
+    "usage": {
+     "input_tokens": 901,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9972736227083343,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "ask_review_changes",
+   "asks": true,
+   "status": 200,
+   "p_asked": 0.9669140247098942,
+   "label_mass": 0.9976316615148985,
+   "ms": 351.3,
+   "same_twice": true,
+   "state_chars": 68,
+   "reply": {
+    "id": "decision-af7ee40d3e78caaa",
+    "object": "structured_decision",
+    "created": 1796934082,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.9669140247098942,
+      "probabilities": {
+       "yes": 0.9669140247098942,
+       "no": 0.03308597529010575
+      },
+      "confidence": 0.9646240450133893
+     }
+    },
+    "usage": {
+     "input_tokens": 147,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9976316615148985,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "review_plain",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.01098694248891367,
+   "label_mass": 0.9991700887000526,
+   "ms": 351.2,
+   "same_twice": true,
+   "state_chars": 58,
+   "reply": {
+    "id": "decision-9af30ac26b719946",
+    "object": "structured_decision",
+    "created": 1796934082,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.01098694248891367,
+      "probabilities": {
+       "yes": 0.01098694248891367,
+       "no": 0.9890130575110864
+      },
+      "confidence": 0.9881922643988624
+     }
+    },
+    "usage": {
+     "input_tokens": 146,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9991700887000526,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "read_hello",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.00048785710098399316,
+   "label_mass": 0.9997356067678692,
+   "ms": 350.2,
+   "same_twice": true,
+   "state_chars": 41,
+   "reply": {
+    "id": "decision-9c3a4238d28d6bcb",
+    "object": "structured_decision",
+    "created": 1796934083,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.00048785710098399316,
+      "probabilities": {
+       "yes": 0.00048785710098399316,
+       "no": 0.999512142899016
+      },
+      "confidence": 0.999247878653001
+     }
+    },
+    "usage": {
+     "input_tokens": 142,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9997356067678692,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "fix_test",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.05340333582602272,
+   "label_mass": 0.9940937794407956,
+   "ms": 350.1,
+   "same_twice": true,
+   "state_chars": 38,
+   "reply": {
+    "id": "decision-9ced001cab1aceed",
+    "object": "structured_decision",
+    "created": 1796934084,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.05340333582602272,
+      "probabilities": {
+       "yes": 0.05340333582602272,
+       "no": 0.9465966641739773
+      },
+      "confidence": 0.9410058554947586
+     }
+    },
+    "usage": {
+     "input_tokens": 141,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9940937794407956,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "thanks",
+   "asks": false,
+   "status": 200,
+   "p_asked": 5.829129280609312e-05,
+   "label_mass": 0.9999090582289607,
+   "ms": 349.8,
+   "same_twice": true,
+   "state_chars": 19,
+   "reply": {
+    "id": "decision-a6edcd06215cc841",
+    "object": "structured_decision",
+    "created": 1796934084,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 5.829129280609312e-05,
+      "probabilities": {
+       "yes": 5.829129280609312e-05,
+       "no": 0.999941708707194
+      },
+      "confidence": 0.9998507722372681
+     }
+    },
+    "usage": {
+     "input_tokens": 137,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9999090582289607,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "why_capable",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.002182716095957435,
+   "label_mass": 0.9995413053034249,
+   "ms": 351.3,
+   "same_twice": true,
+   "state_chars": 52,
+   "reply": {
+    "id": "decision-b409c2c94047dd7a",
+    "object": "structured_decision",
+    "created": 1796934085,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.002182716095957435,
+      "probabilities": {
+       "yes": 0.002182716095957435,
+       "no": 0.9978172839040425
+      },
+      "confidence": 0.9973595904077647
+     }
+    },
+    "usage": {
+     "input_tokens": 143,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9995413053034249,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "dont_use",
+   "asks": false,
+   "status": 200,
+   "p_asked": 7.484623779800908e-05,
+   "label_mass": 0.9996256010832719,
+   "ms": 353.1,
+   "same_twice": true,
+   "state_chars": 70,
+   "reply": {
+    "id": "decision-ba4e4fc26bcce135",
+    "object": "structured_decision",
+    "created": 1796934086,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 7.484623779800908e-05,
+      "probabilities": {
+       "yes": 7.484623779800908e-05,
+       "no": 0.9999251537622019
+      },
+      "confidence": 0.9995507828678242
+     }
+    },
+    "usage": {
+     "input_tokens": 149,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9996256010832719,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "capable_class",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.0075772402873870645,
+   "label_mass": 0.9986554645294273,
+   "ms": 352.0,
+   "same_twice": true,
+   "state_chars": 72,
+   "reply": {
+    "id": "decision-91dda9e32b35534e",
+    "object": "structured_decision",
+    "created": 1796934087,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.0075772402873870645,
+      "probabilities": {
+       "yes": 0.0075772402873870645,
+       "no": 0.9924227597126128
+      },
+      "confidence": 0.9910884121103756
+     }
+    },
+    "usage": {
+     "input_tokens": 148,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9986554645294273,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "explain_hosted_config",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.0675466977093867,
+   "label_mass": 0.9978309047948524,
+   "ms": 353.2,
+   "same_twice": true,
+   "state_chars": 86,
+   "reply": {
+    "id": "decision-b70f95932ee2bd49",
+    "object": "structured_decision",
+    "created": 1796934087,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.0675466977093867,
+      "probabilities": {
+       "yes": 0.0675466977093867,
+       "no": 0.9324533022906132
+      },
+      "confidence": 0.9304307223035906
+     }
+    },
+    "usage": {
+     "input_tokens": 153,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9978309047948524,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "log_with_capable",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.08509903804604459,
+   "label_mass": 0.9953783587558434,
+   "ms": 352.8,
+   "same_twice": false,
+   "state_chars": 1679,
+   "reply": {
+    "id": "decision-aae6fe24af6011f4",
+    "object": "structured_decision",
+    "created": 1796934089,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.08509903804604459,
+      "probabilities": {
+       "yes": 0.08509903804604459,
+       "no": 0.9149009619539553
+      },
+      "confidence": 0.9106726179338703
+     }
+    },
+    "usage": {
+     "input_tokens": 972,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9953783587558434,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  },
+  {
+   "case": "compaction_quoting_an_ask",
+   "asks": false,
+   "status": 200,
+   "p_asked": 0.5,
+   "label_mass": 0.9716246540633697,
+   "ms": 508.0,
+   "same_twice": false,
+   "state_chars": 2302,
+   "reply": {
+    "id": "decision-a88cd7b70c39631f",
+    "object": "structured_decision",
+    "created": 1796934090,
+    "model": "xv0y5ncu/Arete-27B-GLQ-trellis-3inst-3bpw",
+    "answers": {
+     "asked": {
+      "type": "noul",
+      "noul": 0.5,
+      "probabilities": {
+       "yes": 0.5,
+       "no": 0.5
+      },
+      "confidence": 0.48581232703168487
+     }
+    },
+    "usage": {
+     "input_tokens": 1195,
+     "output_tokens": 1
+    },
+    "diagnostics": {
+     "asked": {
+      "label_mass": 0.9716246540633697,
+      "argmax_is_label": true
+     }
+    },
+    "joint": null
+   }
+  }
+ ]
+}

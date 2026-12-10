@@ -29,8 +29,9 @@ curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash
   → [Coding agent](#coding-agent-glq-code)
 - **Switchyard: local first, a hosted model when needed.** `glq-code --switchyard` puts
   NVIDIA's [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard) router between pi and two
-  models. Your GLQ model answers first; an answer rated probably wrong, or a stuck turn, goes
-  to an [OpenRouter](https://openrouter.ai/models) model you choose.
+  models. Your GLQ model answers first; an answer rated probably wrong, a stuck turn, or a
+  message asking for the capable model goes to an [OpenRouter](https://openrouter.ai/models)
+  model you choose.
   → [Switchyard](#switchyard-local-first-hosted-when-needed)
 - **Speculative decoding.** `--dspark` (DSpark drafters for Nemotron 3.5 Super-VL and
   Kolibri 1) and `--mtp`. Super-VL with 4 draft tokens on a 24 GB-class budget: 1.56× decode

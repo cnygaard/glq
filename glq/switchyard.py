@@ -276,13 +276,20 @@ def _fetch_json(url: str):
         return json.load(r)
 
 
-def openrouter_model(slug: str, fetch=_fetch_json) -> tuple[str, int | None, bool]:
-    """`(status, context_length, supports_tools)` for `slug` in OpenRouter's public catalog.
+def openrouter_model(slug: str,
+                     fetch=_fetch_json) -> tuple[str, int | None, bool, dict | None]:
+    """`(status, context_length, supports_tools, reasoning)` for `slug` in OpenRouter's public
+    catalog.
 
     status is "ok", "missing" (the catalog loaded and does not list it) or "unreachable" (no
     answer, or not the shape documented: `data[]` of `{id, context_length,
     supported_parameters}`). pi drives tools on every turn, so a model without `tools` in its
     supported parameters cannot serve as the capable tier.
+
+    `reasoning` is the entry's `reasoning` block as the catalog gives it, e.g.
+    `{"mandatory": false, "supported_efforts": ["max", "high", "low", "none"], ...}`
+    (deepseek-v4.1-flash-1017, read 2026-12-10), or None. Review mode's proxy picks the effort
+    for pi's thinking level from it (`switchyard_review.capable_body`).
     """
     try:
         doc = fetch(OPENROUTER_MODELS_URL)
@@ -290,13 +297,15 @@ def openrouter_model(slug: str, fetch=_fetch_json) -> tuple[str, int | None, boo
         if not isinstance(models, list):
             raise ValueError("data is not a list")
     except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError):
-        return "unreachable", None, False
+        return "unreachable", None, False, None
     for m in models:
         if isinstance(m, dict) and m.get("id") == slug:
             ctx = m.get("context_length")
             tools = "tools" in (m.get("supported_parameters") or [])
-            return "ok", (int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None), tools
-    return "missing", None, False
+            reasoning = m.get("reasoning") if isinstance(m.get("reasoning"), dict) else None
+            return ("ok", (int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None),
+                    tools, reasoning)
+    return "missing", None, False, None
 
 
 def stats(base_url: str, fetch=_fetch_json) -> dict | None:

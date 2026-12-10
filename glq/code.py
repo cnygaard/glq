@@ -125,8 +125,9 @@ _EPILOG = """examples:
   glq-code --max-model-len 65536 -- -c   glq-code's own flags first, pi's after `--`
   glq-code --switchyard --switchyard-model <openrouter id>
                                          the local model answers first and rates its
-                                         own answer; a probably-wrong answer, or a
-                                         stuck turn, goes to the OpenRouter model
+                                         own answer; a probably-wrong answer, a
+                                         stuck turn, or a message asking for the
+                                         capable model goes to the OpenRouter model
                                          (needs OPENROUTER_API_KEY)
 
 Everything after `--` is handed to pi verbatim; run `pi --help` for its flags. Note they
@@ -396,8 +397,11 @@ def _switchyard_preflight(args, cfg):
         return None, (f"something already answers on 127.0.0.1:{port}. glq-code starts its own "
                       f"router and never reuses one; pass --switchyard-port <free port>.")
 
+    # The capable model's `reasoning` block from the same catalog read: review mode's proxy
+    # turns pi's thinking level into one of the efforts it lists.
+    reasoning = None
     if slug:
-        status, ctx, tools = sy.openrouter_model(slug)
+        status, ctx, tools, reasoning = sy.openrouter_model(slug)
         if status == "missing":
             return None, (f"OpenRouter's catalog does not list {slug}. Model ids are on "
                           f"https://openrouter.ai/models, in the provider/name form.")
@@ -405,14 +409,16 @@ def _switchyard_preflight(args, cfg):
             return None, (f"{slug} does not take tool calls on OpenRouter (`tools` is not among "
                           f"its supported parameters), and pi sends tools on every turn.")
         if status == "unreachable":
+            level = (" and pi's thinking level does not reach it (the efforts it takes are "
+                     "unknown)," if mode == "review" else "")
             print(f"  warning: could not check {slug} against OpenRouter's catalog "
-                  f"({sy.OPENROUTER_MODELS_URL}).\n  Going on with the id as given; pi's "
+                  f"({sy.OPENROUTER_MODELS_URL}).\n  Going on with the id as given;{level} pi's "
                   f"window is the local model's alone.", file=sys.stderr)
 
     threshold = (args.switchyard_threshold if args.switchyard_threshold is not None
                  else sy.DEFAULT_THRESHOLD)
     return SimpleNamespace(binary=binary, slug=slug, ctx=ctx, port=port, threshold=threshold,
-                           own=own, mode=mode, rater=rater), None
+                           own=own, mode=mode, rater=rater, reasoning=reasoning), None
 
 
 def _review_banner(plan, router, *, model, cfg_path, window, rater=None, rater_sup=None,
@@ -449,8 +455,10 @@ def _review_banner(plan, router, *, model, cfg_path, window, rater=None, rater_s
         f"  the same request goes to {capable}, which keeps the turn until your next message.",
         f"  So does a turn that repeats one tool call {swr.REPEAT_LIMIT} times, or is rated "
         f"stuck {swr.STUCK_CONFIRM} times in a row",
-        f"  (asked from step {swr.STUCK_FROM}, every {swr.STUCK_EVERY} steps). A rating that "
-        f"fails keeps the local answer.",
+        f"  (asked from step {swr.STUCK_FROM}, every {swr.STUCK_EVERY} steps), or that opens "
+        f"with a message of yours",
+        f"  that asks for the capable model, as {who} rates it before the local model starts",
+        f"  (P(asked) >= {swr.ASKED_P}). A rating that fails keeps the local answer.",
         f"  router log: {sy.log_path()}   routing log: {sy.routing_log_path()}",
         f"  review log: {swr.log_path()}",
         f"  pi window: {window} tokens"]
@@ -535,8 +543,9 @@ def main(argv=None) -> int:
     # --switchyard-* flag is refused without it, rather than quietly ignored.
     p.add_argument("--switchyard", action="store_true",
                    help="route pi through NVIDIA's Switchyard: the served model answers first "
-                        "and rates its own answer, and a probably-wrong answer or a stuck turn "
-                        "goes to --switchyard-model on OpenRouter (billed there; needs "
+                        "and rates its own answer, and a probably-wrong answer, a stuck turn, "
+                        "or a message asking for the capable model goes to "
+                        "--switchyard-model on OpenRouter (billed there; needs "
                         "OPENROUTER_API_KEY and the switchyard component)")
     p.add_argument("--switchyard-mode", choices=sy.MODES, default=None,
                    help=f"review: the local model answers, then rates its answer through "
@@ -937,13 +946,20 @@ def main(argv=None) -> int:
                     max_tokens=pi_max_tokens(supervisor.max_model_len),
                     model_fields={pi_model: fields})
 
-    def _pi_router_entry(base_url):
+    def _pi_router_entry(base_url, levels=None):
         # A provider of its own beside `glq`, so `pi --provider glq` still reaches vLLM
-        # directly. No per-family reasoning levels: the two tiers take different controls.
+        # directly. `levels` are the served family's thinking levels, as in the `glq` entry:
+        # without them pi shows "thinking off" and sends no level, and each tier thinks at its
+        # own default (on the box, 2026-12-10: 8,192 reasoning tokens from each, then `length`).
+        # Only review mode on routes glq-code wrote gets them: its proxy passes pi's fields to
+        # the local model and turns them into OpenRouter's `reasoning` for the capable one. In
+        # judge mode pi talks to Switchyard directly, and your own routes file names a capable
+        # target glq-code cannot look up, so neither has anything to translate pi's fields.
         write_pi_models(_pi_config, base_url + "/v1", [sy.ROUTE_ID],
                         context_window=_route_window,
                         max_tokens=pi_max_tokens(_route_window),
-                        provider=sy.PI_PROVIDER, compat=sy.PI_COMPAT)
+                        provider=sy.PI_PROVIDER, compat=sy.PI_COMPAT,
+                        model_fields={sy.ROUTE_ID: levels} if levels else None)
 
     if router is not None and review is None:
         _pi_router_entry(router.base_url)
@@ -1038,9 +1054,11 @@ def main(argv=None) -> int:
                       f"judge to have the model judge each task before answering instead.",
                       file=sys.stderr)
                 return 2
-            proxy = swr.ReviewProxy(router_url=router.base_url, policy=review)
+            proxy = swr.ReviewProxy(router_url=router.base_url, policy=review,
+                                    capable_reasoning=_sw_plan.reasoning)
             try:
-                _pi_router_entry(proxy.base_url)
+                _pi_router_entry(proxy.base_url, pi_model_fields(args.model)
+                                 if _sw_plan.own is None else None)
                 proxy.start()
                 print(f"  review: the probe question rated {_detail}", file=sys.stderr)
                 return _run_pi(pi_cmd, env)

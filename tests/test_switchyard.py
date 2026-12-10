@@ -290,18 +290,31 @@ def test_port_in_use_is_false_for_a_free_port():
 
 # ---- OpenRouter's catalog -------------------------------------------------------------------
 
+#: The shape of a catalog entry's `reasoning` block (deepseek-v4.1-flash-1017's, 2026-12-10).
+REASONING = {"mandatory": False, "default_enabled": True,
+             "supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"}
+
 CATALOG = {"data": [
     {"id": SLUG, "context_length": 200_000,
-     "supported_parameters": ["tools", "tool_choice", "temperature"]},
+     "supported_parameters": ["tools", "tool_choice", "temperature", "reasoning"],
+     "reasoning": REASONING},
     {"id": "example-org/no-tools", "context_length": 32_768,
      "supported_parameters": ["temperature"]},
+    {"id": "example-org/odd-reasoning", "context_length": 8_192,
+     "supported_parameters": ["tools"], "reasoning": ["not", "a", "block"]},
 ]}
 
 
-def test_a_listed_model_reports_its_window_and_tool_support():
-    assert sy.openrouter_model(SLUG, fetch=lambda url: CATALOG) == ("ok", 200_000, True)
+def test_a_listed_model_reports_its_window_tool_support_and_reasoning_block():
+    assert sy.openrouter_model(SLUG, fetch=lambda url: CATALOG) == (
+        "ok", 200_000, True, REASONING)
     assert sy.openrouter_model("example-org/no-tools", fetch=lambda url: CATALOG) == (
-        "ok", 32_768, False)
+        "ok", 32_768, False, None)
+
+
+def test_a_reasoning_entry_that_is_not_a_block_is_none():
+    assert sy.openrouter_model("example-org/odd-reasoning", fetch=lambda url: CATALOG) == (
+        "ok", 8_192, True, None)
 
 
 def test_the_catalog_is_read_from_openrouter_s_public_endpoint():
@@ -312,7 +325,7 @@ def test_the_catalog_is_read_from_openrouter_s_public_endpoint():
 
 def test_an_unlisted_model_is_missing():
     assert sy.openrouter_model("nobody/nothing", fetch=lambda url: CATALOG) == (
-        "missing", None, False)
+        "missing", None, False, None)
 
 
 @pytest.mark.parametrize("fetch_result", [OSError("offline"), ValueError("bad json"),
@@ -322,7 +335,7 @@ def test_an_unreadable_catalog_is_unreachable(fetch_result):
         if isinstance(fetch_result, BaseException):
             raise fetch_result
         return fetch_result
-    assert sy.openrouter_model(SLUG, fetch=fetch) == ("unreachable", None, False)
+    assert sy.openrouter_model(SLUG, fetch=fetch) == ("unreachable", None, False, None)
 
 
 # ---- routing stats --------------------------------------------------------------------------
