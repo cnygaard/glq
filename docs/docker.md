@@ -130,7 +130,7 @@ Pass `--chat-template` the **in-container** mount path (`/work/tool.jinja`), not
 the host path. `--default-chat-template-kwargs '{"enable_thinking": true}'`
 defaults Gemma-4 reasoning on. The `gemma4` parsers and all of these flags were checked
 with the vLLM the image carried then, 0.20.2, and the model loaded. The image now carries the
-vLLM the installer pins (0.35.0 for glq 0.8.42), where these commands have not been re-run.
+vLLM the installer pins (0.35.0 for glq 0.8.43), where these commands have not been re-run.
 Note that
 startup runs a multi-minute `torch.compile` + CUDA-graph capture before the
 endpoint is ready. See the
