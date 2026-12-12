@@ -50,9 +50,10 @@ def _default_templates_dir() -> Path:
     return Path(os.environ.get("GLQ_HOME", Path.home() / ".glq")) / "templates"
 
 
-#: Fine-tunes whose name does not carry their family, as `{substring: family}`. Every lookup
-#: in this module matches on the name, so without an entry here such a model is an unknown
-#: family: glq-code refuses it and glq-chat serves it with none of the family's settings.
+#: Fine-tunes and renamed models whose name does not carry their family, as
+#: `{substring: family}`. Every lookup in this module matches on the name, so without an entry
+#: here such a model is an unknown family: glq-code refuses it and glq-chat serves it with none
+#: of the family's settings.
 #:
 #: An entry is evidence about ONE checkpoint, not a rule about an architecture. Mapping by
 #: `config.json`'s `model_type` instead would treat every fine-tune of the architecture as
@@ -66,8 +67,23 @@ def _default_templates_dir() -> Path:
 #:              generation_config.json is Qwen's 1.0 / 0.95 / top_k 20. Mapped to the 27B
 #:              line rather than to plain "qwen": its KV dimensions are Qwen3.8-27B's, and
 #:              every KV figure behind `_QWEN38_27B` was measured on Arete builds.
+#:
+#:   bienenelfe-1.1, bienenelfe-1
+#:              Aleph Alpha renamed Kolibri to Bienenelfe. Not a new checkpoint: on the Hub,
+#:              `Aleph-Alpha/Kolibri-1.1` and `Aleph-Alpha/Kolibri-1` resolve to
+#:              `Aleph-Alpha/Bienenelfe-1.1` and `-1` (same repos, checked 2026-12-11), whose
+#:              config.json still declares `kolibri1_1` / `kolibri1`. aleph-alpha-inference
+#:              3.0.0 renamed its architectures and parsers to `Bienenelfe*` / `bienenelfe1`
+#:              and still registers the Kolibri names beside them ("Deployments still pass
+#:              them", `PARSER_NAMES` in its `__init__.py`, 3.0.0 and 3.0.1), so releases 2
+#:              and 3 both register the `kolibri1` parsers (read from the source; glq has not
+#:              been run with release 3). Two keys, as with Kolibri:
+#:              `bienenelfe-1` is a substring of `bienenelfe-1.1`, and `PROFILES` lists
+#:              Kolibri 1.1 first. Bienenelfe-Mini never had a Kolibri name and gets no entry.
 _DERIVED_FAMILIES = {
     "arete-27b": "qwen3.8-27b",
+    "bienenelfe-1.1": "kolibri-1.1",
+    "bienenelfe-1": "kolibri-1",
 }
 
 
