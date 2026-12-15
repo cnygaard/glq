@@ -106,7 +106,15 @@ COPY --chown=glq:glq install.sh /tmp/install.sh
 # trusting PATH, deliberately, because a bare `which pi` can resolve the unrelated
 # Raspberry-Pi `pi` from apt. `chat` adds gradio for `glq-chat`.
 #
-# Both components were verified non-interactively under `--yes` on a fresh Ubuntu 24.04 box:
+# `quantize` brings `accelerate`, which transformers requires for `device_map`. vLLM 0.35.0
+# does not depend on it, so without this component the README's transformers example
+# (`device_map="cuda"`) failed in the 0.8.43 image with "Using a `device_map` … requires
+# `accelerate`" (measured 2026-12-14). It also brings datasets, safetensors, sentencepiece and
+# boto3, so `glq-quantize` and its S3 resume work in the container. `bench` adds glq-bench's
+# deps (pandas for decode_sweep, matplotlib, jinja2, pyyaml). Both install as separate
+# `glq[<extra>]` commands with no --upgrade, so neither moves the vLLM / transformers pins.
+#
+# `picode` and `chat` were verified non-interactively under `--yes` on a fresh Ubuntu 24.04 box:
 # pi landed at ~/.nvm/versions/node/v24.21.0/bin/pi and `glq-setup --verify` reported 7/7.
 # `--device cuda` is REQUIRED and is the whole reason this build used to fail. `docker build`
 # has no GPU, so install.sh's auto-detection is correct about what it can see and installs the
@@ -129,7 +137,7 @@ COPY --chown=glq:glq install.sh /tmp/install.sh
 # is documented in install.sh as the hook for asserting the GPU branch on a machine without
 # one, which is precisely a Docker build.
 RUN GLQ_ASSUME_GPU=1 bash /tmp/install.sh --yes \
-        --components core,vllm,chat,picode \
+        --components core,vllm,chat,picode,quantize,bench \
         --device cuda \
         --glq-version "${GLQ_VERSION}"
 
