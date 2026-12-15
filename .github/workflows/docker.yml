@@ -4,8 +4,8 @@ name: Build & publish Docker image
 # but for the container artifact instead of the PyPI wheel.
 #
 # Tagging strategy (driven by docker/metadata-action):
-#   push of tag v*    → latest, <tag>, <major>.<minor>, sha-<short>
-#   workflow_dispatch → sha-<short> only
+#   release (Publish to PyPI succeeded on tag v*) → latest, <version>, <major>.<minor>, sha-<short>
+#   workflow_dispatch                             → sha-<short> only
 #
 # Triggered by Publish-to-PyPI *finishing*, not by the tag. The image installs
 # ``glq==<version>`` from PyPI, so it cannot be built until that version exists.
@@ -21,11 +21,13 @@ name: Build & publish Docker image
 # Neither release got an image, and nobody noticed until the third one.
 #
 # `workflow_run` also outlives the tag: `head_branch` carries the tag name, which
-# is what the checkout and the image tags key off.
+# is what the checkout and the image tags key off. The tags must read it explicitly:
+# in a `workflow_run` event `github.ref` is the default branch, never `refs/tags/v…`.
 #
 # Security note: the only ``run:`` step reads from a checked-in file
 # (pyproject.toml). No untrusted github.event.* inputs are interpolated
-# into shell, so injection risk is nil.
+# into shell, so injection risk is nil. `head_branch` reaches only action inputs
+# (checkout ref, tag rules), and only for a `v*` tag, which needs push access.
 
 on:
   workflow_run:
@@ -121,15 +123,23 @@ jobs:
       # "CUDA 12.8, torch 2.11" while the image shipped a CUDA 13 pip toolchain and
       # torch 2.13. (Comments cannot live inside the `labels: |` block scalar -- every
       # line there is a literal label, not a comment.)
+      #
+      # The version tags and `latest` read the release tag (`head_branch`, e.g. v0.8.43),
+      # not `github.ref`. This workflow runs on `workflow_run`, where `github.ref` is the
+      # default branch, so rules keyed on it never fired. From the switch to
+      # `workflow_run` (#64, first in v0.8.8) no release got a version tag or moved
+      # `latest`: 0.8.43's build pushed only `sha-77b9538`, labelled version
+      # `sha-77b9538`, while `:latest` and `:0.8` stayed on a 2026-08-17 glq 0.8.7 image.
+      # On workflow_dispatch `head_branch` is empty, so only the sha tag is pushed.
       - name: Extract image tags & labels
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}},value=${{ github.event.workflow_run.head_branch }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.workflow_run.head_branch }}
+            type=raw,value=latest,enable=${{ startsWith(github.event.workflow_run.head_branch, 'v') }}
             type=sha,prefix=sha-,format=short
           labels: |
             org.opencontainers.image.title=glq-env
