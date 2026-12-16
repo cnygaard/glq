@@ -1,0 +1,23 @@
+--- before 22:22:14 PYTHONPATH=none
+glq /home/ubuntu/.glq/venv/lib/python3.14/site-packages/glq/__init__.py ext True
+rc=0
+SAMPLE 'Here\'s a thinking process:\n\n1.  **Analyze User Input:**\n   - User wants: "Name three primary colors and give one short fact about each."\n   - Key elements: \n     - Three primary colors\n
+RESULT label=lt_before model=xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw batch=1 total_decode_tokps=123.390 per_seq_tokps=123.390 ttft_ms=38 n_tokens=256 tokps_range=123.381-
+RESULT label=lt_before model=xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw batch=8 total_decode_tokps=858.313 per_seq_tokps=107.289 ttft_ms=81 n_tokens=2048 tokps_range=858.179
+RUN_OK
+--- after 22:24:23 PYTHONPATH=/opt/dlami/nvme/glq_after
+glq /opt/dlami/nvme/glq_after/glq/__init__.py ext True
+rc=0
+SAMPLE 'Here\'s a thinking process:\n\n1.  **Analyze User Input:**\n   - User wants: "Name three primary colors and give one short fact about each."\n   - Key elements: \n     - Three primary colors\n
+RESULT label=lt_after model=xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw batch=1 total_decode_tokps=210.532 per_seq_tokps=210.532 ttft_ms=39 n_tokens=256 tokps_range=210.511-2
+RESULT label=lt_after model=xv0y5ncu/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GLQ-trellis-3inst-4bpw batch=8 total_decode_tokps=1169.618 per_seq_tokps=146.202 ttft_ms=84 n_tokens=2048 tokps_range=1168.90
+RUN_OK
+SAMPLE IDENTICAL
+nsys arms: glq /opt/dlami/nvme/glq_after/glq/__init__.py ext True
+nsys b1 rc=0
+/opt/dlami/nvme/moe_cap_e2e/lt_after_b1_cuda_api_sum.csv
+/opt/dlami/nvme/moe_cap_e2e/lt_after_b1_cuda_gpu_kern_sum.csv
+nsys b8 rc=0
+/opt/dlami/nvme/moe_cap_e2e/lt_after_b8_cuda_api_sum.csv
+/opt/dlami/nvme/moe_cap_e2e/lt_after_b8_cuda_gpu_kern_sum.csv
+EXIT 2026-12-16T22:32:25Z

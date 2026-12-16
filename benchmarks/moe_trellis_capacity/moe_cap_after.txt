@@ -1,0 +1,27 @@
+=== after tree /opt/dlami/nvme/glq_after 66ed908 + capacity bound + tests 2026-12-16T22:14:39Z
+glq /opt/dlami/nvme/glq_after/glq/__init__.py ext True /home/ubuntu/.cache/torch_extensions/py314_cu130/glq_cuda/glq_cuda.so
+..........                                                               [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_moe_trellis_capacity.py::test_the_grouped_buffers_scale_with_the_routings_not_the_expert_count
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[8-2-16]
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[3-4-16]
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[32-2-16]
+PASSED tests/test_expert_arena_exactness.py::test_the_extension_and_fused_op_are_available
+PASSED tests/test_expert_arena_exactness.py::test_the_arena_path_is_BYTE_IDENTICAL_to_the_full_tensor_path[1]
+PASSED tests/test_expert_arena_exactness.py::test_the_arena_path_is_BYTE_IDENTICAL_to_the_full_tensor_path[4]
+PASSED tests/test_expert_arena_exactness.py::test_output_does_not_depend_on_CACHE_WARMTH
+PASSED tests/test_expert_arena_exactness.py::test_a_SMALLER_arena_still_matches_the_full_path
+PASSED tests/test_expert_arena_exactness.py::test_a_CONTROL_that_the_gate_can_fail
+10 passed in 5.97s
+pytest rc=0
+glq 0.8.43 from /opt/dlami/nvme/glq_after/glq/__init__.py
+B=  1 op    116.2 us (min 112.9, max 130.2)  IDENTICAL
+B=  2 op    139.5 us (min 136.1, max 154.2)  IDENTICAL
+B=  4 op    193.8 us (min 190.8, max 210.5)  IDENTICAL
+B=  8 op    305.3 us (min 300.6, max 324.6)  IDENTICAL
+B= 16 op    437.0 us (min 429.8, max 458.4)  IDENTICAL
+B= 32 op    627.4 us (min 619.9, max 642.2)  IDENTICAL
+AB_RESULT ALL_IDENTICAL
+ab rc=0
+EXIT 2026-12-16T22:15:32Z

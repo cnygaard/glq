@@ -5041,6 +5041,25 @@ torch::Tensor glq_fused_moe_e8p_cuda(
 }
 
 
+// Static row capacity of the trellis MoE's expert-grouped buffer. The cumsum pads each
+// expert's run up to `tile` rows, so a step fills
+//     M_sum = sum over experts with c_e > 0 of ceil(c_e / tile) * tile
+//           <= R + n_used * (tile - 1),        with n_used <= min(R, E).
+// The bound used to be R + E * tile, which sized every decode step for all E experts: for
+// Lightning at B=1 (E=128, top-6) 2,056 rows for 6 routings, and the gather, both grouped
+// RHTs, the activation, the fp32->fp16 copies and the matmul grid all ran over every one.
+// This one is just as host-static (capture-safe). Rounded up to 8 so the 8-token mma tiles
+// cover the buffer exactly; pad slots stay m_indices = -1, which every grouped kernel skips.
+// Floor of one tile so an empty step still launches valid grids.
+// The trellis entry only: its matmul tiling does not depend on the row count. The e8p and
+// shell grouped entries pick split-K from b_tiles, so the same change there would move
+// their summation order.
+static inline long moe_trellis_group_capacity(long R, long E, long tile) {
+    const long used = R < E ? R : E;
+    const long cap = ((R + used * (tile - 1)) + 7) / 8 * 8;
+    return cap > 8 ? cap : 8;
+}
+
 // Grouped 3INST trellis matmul launcher — defined in glq_trellis.cu (cross-TU).
 void launch_grouped_matmul_trellis_3inst(
     float* y_out, const int16_t* packed, const int16_t* packed2, const half* x_grouped,
@@ -5179,9 +5198,7 @@ static torch::Tensor fused_moe_trellis_3inst_impl(
 
     const int TILE = GLQ_MOE_GROUP_TILE;
     int R = num_tokens * top_k;
-    // Round up to a multiple of 8 so the 8-token mma tiles cover x_grouped/y_out exactly.
-    // Pad slots stay m_indices = -1, which every grouped kernel skips.
-    long M_sum_max = (((long)R + (long)E * TILE) + 7) / 8 * 8;
+    long M_sum_max = moe_trellis_group_capacity(R, E, TILE);
 
     // 1. shared input RHT for w13 (per TOKEN, before grouping — one transform per token,
     //    not one per (token, expert) routing).

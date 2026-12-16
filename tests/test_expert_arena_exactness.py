@@ -52,7 +52,7 @@ def _ext_available():
             and hasattr(torch.ops.glq, "fused_moe_trellis_3inst"))
 
 
-def _build_layer(device="cuda", seed=0):
+def _build_layer(device="cuda", seed=0, n_experts=N_EXPERTS):
     """A synthetic trellis MoE layer: real shapes, real metadata, random bytes.
 
     The decode need not be *meaningful* — both arms decode the same bytes with the same
@@ -64,7 +64,7 @@ def _build_layer(device="cuda", seed=0):
     from glq_vllm.moe_shapes import trellis_moe_shapes
 
     g = torch.Generator(device="cpu").manual_seed(seed)
-    shapes = trellis_moe_shapes(N_EXPERTS, HIDDEN, INTER, W13_OUT, BPW)
+    shapes = trellis_moe_shapes(n_experts, HIDDEN, INTER, W13_OUT, BPW)
     t = {}
     for name, shape in shapes.items():
         if "trellis_packed" in name:
