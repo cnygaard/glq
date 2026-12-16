@@ -21,7 +21,8 @@ import time
 
 from ..record import BenchmarkResult, ThroughputResult
 from .parse import extract_boxed_int
-from .thinking import assert_engaged, build_turns, sampling
+from .thinking import (assert_engaged, assert_not_thinking, build_turns, chat_kwargs,
+                       closed_think_blocks, sampling)
 
 _DATASETS = {
     "2024": ("Maxwell-Jia/AIME_2024", "train"),
@@ -77,7 +78,7 @@ def run(ctx, config: dict):
     # reproducible. avg@k accuracy = mean over problems of the fraction of its k
     # samples that are correct — the variance-reduced number AIME is reported at.
     sp = sampling(config, budget, n=avg_k)
-    chat_kw = {"enable_thinking": True} if thinking else {}
+    chat_kw = chat_kwargs(thinking)
     t0 = time.time()
     outs = ctx.handle.llm.chat(msgs, sp, chat_template_kwargs=chat_kw,
                                use_tqdm=getattr(ctx, "pbar_factory", None) or True)
@@ -102,6 +103,8 @@ def run(ctx, config: dict):
     mean_gen = gen / nseq if nseq else 0.0
     assert_engaged(mean_gen, thinking=thinking, config=config,
                    floor=_DEFAULT_MIN_MEAN_GEN, system=system)
+    closed = closed_think_blocks(c.text for o in outs for c in o.outputs)
+    assert_not_thinking(closed, nseq, thinking=thinking)
 
     acc = sum(per_problem) / len(msgs)   # avg@k (== correct/n when avg_k==1)
     res = BenchmarkResult(
@@ -119,7 +122,8 @@ def run(ctx, config: dict):
                # two arms be compared paired instead of by differencing two avg@k numbers.
                "per_item": [round(p, 4) for p in per_problem],
                "truncated": trunc, "no_answer": noans,
-               "mean_gen_tokens": round(mean_gen, 1)})
+               "mean_gen_tokens": round(mean_gen, 1),
+               "closed_think": closed})
     tp = ThroughputResult(output_tok_s=round(gen / dt, 1) if dt > 0 else None,
                           batch=len(msgs) * avg_k, measure="in_run_chat")
     return res, tp
