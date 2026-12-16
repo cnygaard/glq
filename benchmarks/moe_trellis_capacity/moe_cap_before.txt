@@ -1,0 +1,38 @@
+=== before tree /opt/dlami/nvme/glq_before 66ed908 + capacity tests (kernel unchanged) 2026-12-16T22:12:03Z
+glq /opt/dlami/nvme/glq_before/glq/__init__.py ext True /home/ubuntu/.cache/torch_extensions/py314_cu130/glq_cuda/glq_cuda.so
+                   + 4 * HIDDEN + 2 * HIDDEN + 8)
+        R = top_k
+        old_rows = (R + n_experts * TILE + 7) // 8 * 8                  # 2,056
+        new_rows = (R + min(R, n_experts) * (TILE - 1) + 7) // 8 * 8    # 32
+>       assert peak < per_row * old_rows // 4, (
+            f"the op allocated {peak:,} B at B=1 with {n_experts} experts — the grouped buffers "
+            f"are still sized for every expert ({old_rows} rows ≈ {per_row * old_rows:,} B), "
+            f"not for the {R} routings")
+E       AssertionError: the op allocated 4,758,528 B at B=1 with 128 experts — the grouped buffers are still sized for every expert (2056 rows ≈ 4,753,472 B), not for the 2 routings
+E       assert 4758528 < ((2312 * 2056) // 4)
+
+tests/test_moe_trellis_capacity.py:74: AssertionError
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[8-2-16]
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[3-4-16]
+PASSED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[32-2-16]
+PASSED tests/test_expert_arena_exactness.py::test_the_extension_and_fused_op_are_available
+PASSED tests/test_expert_arena_exactness.py::test_the_arena_path_is_BYTE_IDENTICAL_to_the_full_tensor_path[1]
+PASSED tests/test_expert_arena_exactness.py::test_the_arena_path_is_BYTE_IDENTICAL_to_the_full_tensor_path[4]
+PASSED tests/test_expert_arena_exactness.py::test_output_does_not_depend_on_CACHE_WARMTH
+PASSED tests/test_expert_arena_exactness.py::test_a_SMALLER_arena_still_matches_the_full_path
+PASSED tests/test_expert_arena_exactness.py::test_a_CONTROL_that_the_gate_can_fail
+FAILED tests/test_moe_trellis_capacity.py::test_the_grouped_buffers_scale_with_the_routings_not_the_expert_count
+1 failed, 9 passed in 13.81s
+pytest rc=1
+glq 0.8.43 from /opt/dlami/nvme/glq_before/glq/__init__.py
+B=  1 op    247.0 us (min 243.0, max 273.3)
+B=  2 op    267.5 us (min 263.4, max 288.8)
+B=  4 op    322.3 us (min 317.8, max 337.6)
+B=  8 op    400.9 us (min 394.3, max 419.9)
+B= 16 op    484.4 us (min 477.5, max 500.2)
+B= 32 op    636.9 us (min 629.5, max 661.8)
+saved /opt/dlami/nvme/moe_cap_old.pt
+ab rc=0
+EXIT 2026-12-16T22:13:08Z

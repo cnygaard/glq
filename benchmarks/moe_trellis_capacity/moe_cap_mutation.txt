@@ -1,0 +1,8 @@
+5059:    const long cap = (R + 7) / 8 * 8; (void)used;
+tests/test_moe_trellis_capacity.py:107: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[8-2-16]
+FAILED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[3-4-16]
+FAILED tests/test_moe_trellis_capacity.py::test_a_batch_matches_its_tokens_run_one_at_a_time[32-2-16]
+3 failed in 42.17s
+MUTATION pytest rc=1 (expected non-zero)
