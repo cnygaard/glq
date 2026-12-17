@@ -224,6 +224,42 @@ def test_a_fine_tune_alias_reaches_its_family():
     assert profile_for("NousResearch/Arete-9B", "template") is None
 
 
+# ---- Bienenelfe: Aleph Alpha's new name for Kolibri ----------------------------------------
+
+#: `{new name: old name}`. The Hub redirects each old id to its new one (same repo, same
+#: commits), so a Bienenelfe id must get exactly what its Kolibri id gets, in every lookup.
+_RENAMED = {
+    "xv0y5ncu/Bienenelfe-1.1-GLQ-trellis-3inst-3bpw": "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-3bpw",
+    "xv0y5ncu/Bienenelfe-1.1-GLQ-trellis-3inst-2bpw": "xv0y5ncu/Kolibri-1.1-GLQ-trellis-3inst-2bpw",
+    "Aleph-Alpha/Bienenelfe-1.1": "Aleph-Alpha/Kolibri-1.1",
+    "/opt/dlami/nvme/Bienenelfe-1.1-GLQ-trellis-3inst-3bpw":
+        "/opt/dlami/nvme/Kolibri-1.1-GLQ-trellis-3inst-3bpw",
+    "Aleph-Alpha/Bienenelfe-1": "Aleph-Alpha/Kolibri-1",
+    "Aleph-Alpha/Bienenelfe-1-BF16": "Aleph-Alpha/Kolibri-1-BF16",
+}
+
+
+@pytest.mark.parametrize("new, old", _RENAMED.items())
+def test_a_bienenelfe_name_serves_as_its_kolibri_name(new, old, tmp_path):
+    from glq.tooling import profile_for
+    assert profile_for(old, "template") is not None, old
+    assert _snapshot(new, tmp_path / "templates") == _snapshot(old, tmp_path / "templates")
+
+
+def test_the_bienenelfe_alias_keeps_1_1_off_kolibri_1s_line():
+    """`bienenelfe-1` is a substring of `bienenelfe-1.1`, as `kolibri-1` is of `kolibri-1.1`."""
+    from glq.tooling import dspark_drafter, profile_for
+    assert profile_for("Aleph-Alpha/Bienenelfe-1.1", "template").family == "kolibri-1.1"
+    assert dspark_drafter("Aleph-Alpha/Bienenelfe-1.1") is None
+    assert profile_for("Aleph-Alpha/Bienenelfe-1", "template").family == "kolibri-1"
+
+
+def test_a_bienenelfe_model_with_no_kolibri_name_stays_unknown():
+    """Bienenelfe-Mini-Base never had a Kolibri name, so nothing says which settings it takes."""
+    from glq.tooling import profile_for
+    assert profile_for("Aleph-Alpha/Bienenelfe-Mini-Base", "template") is None
+
+
 # ---- the dense Qwen3.8-27B line: a measured KV cost of its own ------------------------------
 
 _GIB = 1024 ** 3
