@@ -43,9 +43,9 @@ curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash
   E8 codebooks, per-layer resume (local or S3), and bit-exact deterministic kernels.
   → [Quantize your own model](#quantize-your-own-model)
 
-Where a model already fits in VRAM, bf16 and NVFP4 decode faster than GLQ on a large
-Blackwell card (gemma-4 26B-A4B on an RTX PRO 6000: 88.4 tok/s at B=1 against 131.4 and
-153.9). GLQ's case is fitting the model, a longer context, or both.
+Where a model already fits in VRAM, bf16 and NVFP4 still decode faster than GLQ on a large
+Blackwell card (gemma-4 26B-A4B on an RTX PRO 6000, vLLM 0.35.0: 134.2 tok/s at B=1 against
+139.9 and 167.3). GLQ's case is fitting the model, a longer context, or both.
 → [How GLQ compares](#how-glq-compares)
 
 ## Quickstart
@@ -333,12 +333,15 @@ tested the other methods for those properties.</sub>
   strong QLoRA fine-tuning story. A different target (CPU/edge/Ollama, or training) than GLQ's
   GPU serving — GLQ also does per-layer mixed precision, but for the vLLM/HF stack.
 
-**Speed, measured.** gemma-4 26B-A4B on one RTX PRO 6000, vLLM 0.27.1, one session: GLQ
-4 bpw decodes 88.4 tok/s at B=1 in 14.4 GiB, against 131.4 for bf16 (48.5 GiB) and 153.9 for
-NVFP4 (18.2 GiB); at B=32 the order is the same. GLQ reads 3.4× fewer weight bytes than bf16
-but spends compute decoding them, so it gains most where memory, not compute, is the limit:
-on bandwidth-limited cards, and when the model would not fit at all. Older single-stream
-results, including a 3B at bf16 parity, are in [docs/benchmarks.md](docs/benchmarks.md).
+**Speed, measured.** gemma-4 26B-A4B on one RTX PRO 6000, vLLM 0.35.0, glq 0.8.44, one
+session (`benchmarks/run_model.py`, 256 decode tokens, median of 3): GLQ 4 bpw decodes
+134.2 tok/s at B=1 in 13.32 GiB, against 139.9 for bf16 (47.47 GiB) and 167.3 for NVFP4
+(17.05 GiB, with the fp8 KV cache its checkpoint sets). At B=32 the order is the same
+(2,040 / 2,906 / 3,409 tok/s in total), and GLQ takes 517 ms to the first token against 58
+and 61 ms. GLQ reads 3.6× fewer weight bytes than bf16 but spends compute decoding them, so
+it gains most where memory, not compute, is the limit: on bandwidth-limited cards, and when
+the model would not fit at all. Older results, including these three on vLLM 0.27.1 and a 3B
+at bf16 parity, are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ### Quality
 
