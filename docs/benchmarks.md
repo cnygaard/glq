@@ -87,7 +87,10 @@ single-user speed cost of that footprint is now ~zero on the hardware we measure
 
 That parity is specific to that 3B on that card. On the larger gemma-4 26B-A4B MoE, on the
 same GPU type with vLLM 0.27.1, GLQ 4 bpw decoded 88.4 tok/s at B=1 against bf16's 131.4
-(the [model card](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw)).
+and NVFP4's 153.9 (the [model card](https://huggingface.co/xv0y5ncu/gemma-4-26B-A4B-it-GLQ-trellis-3inst-4bpw)).
+Re-measured 2026-12-17 on the same GPU type with vLLM 0.35.0 and glq 0.8.44, one session,
+`benchmarks/run_model.py`: 134.2 against 139.9 and 167.3. Most of GLQ's gain is 0.8.44's
+fused MoE change: on vLLM 0.35.0 it took this checkpoint from 95.8 to 134.3 tok/s at B=1.
 
 ## Quality & footprint
 
