@@ -181,6 +181,33 @@ class TestTrustRemoteCode:
         assert args.trust_remote_code is True
 
 
+class TestEngineExtras:
+    """`--profile` and `--max-num-batched-tokens` reach `LLM(...)` only when asked for.
+
+    Default runs must build the same engine as before, so already-recorded numbers keep
+    their meaning; a profiler that is always on would also tax every timed run.
+    """
+
+    def _args(self, *extra):
+        return rm.build_parser().parse_args(["--model", "x", *extra])
+
+    def test_default_adds_nothing(self):
+        assert rm.engine_extras(self._args()) == {}
+
+    def test_profile_selects_vllms_cuda_profiler(self):
+        """The 'cuda' profiler makes `llm.start_profile()` call cudaProfilerStart in the
+        EngineCore worker, which is what nsys `--capture-range=cudaProfilerApi` keys on —
+        so the report holds the decode window instead of minutes of weight loading."""
+        assert rm.engine_extras(self._args("--profile")) == {
+            "profiler_config": {"profiler": "cuda"}}
+
+    def test_batched_tokens_passes_through(self):
+        """vLLM picks 8192 on a >=70 GiB card and 2048 below it, so emulating a 24 GB card
+        on a 96 GB one has to pass 2048 explicitly."""
+        assert rm.engine_extras(self._args("--max-num-batched-tokens", "2048")) == {
+            "max_num_batched_tokens": 2048}
+
+
 class TestDegenerateSubtokenLoops:
     """`is_degenerate` printed RUN_OK on a broken model. Verbatim, vLLM 0.32.0, the
     Nemotron-3.5-Lightning-30B GLQ checkpoint while every Mamba in_proj served zeros:

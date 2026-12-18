@@ -187,6 +187,21 @@ def vllm_has_split_capture_sizes():
             "decode_cudagraph_capture_request_sizes"} <= names
 
 
+def engine_extras(args):
+    """Optional `LLM(...)` kwargs, present only when their flag was given.
+
+    `profiler_config={"profiler": "cuda"}` makes `llm.start_profile()` call
+    cudaProfilerStart inside the EngineCore worker, so `nsys --capture-range=cudaProfilerApi`
+    records the profiled decode instead of minutes of weight loading and graph capture.
+    """
+    out = {}
+    if args.profile:
+        out["profiler_config"] = {"profiler": "cuda"}
+    if args.max_num_batched_tokens:
+        out["max_num_batched_tokens"] = args.max_num_batched_tokens
+    return out
+
+
 def parse_batches(spec):
     out = [int(x) for x in spec.split(",") if x.strip()]
     if not out or any(b <= 0 for b in out):
@@ -371,6 +386,7 @@ def run_vllm(args, failures):
         # show that speculation engaged. Measured: a 1.76x throughput jump that could not
         # be attributed, which is exactly the ambiguity the assertion below exists to stop.
         kw["disable_log_stats"] = False
+    kw.update(engine_extras(args))
 
     print(f"CONFIG {json.dumps({k: v for k, v in kw.items() if k != 'model'}, default=str)}",
           flush=True)
@@ -424,6 +440,16 @@ def run_vllm(args, failures):
         print(f"RESULT label={args.label} model={args.model} batch={b} "
               f"total_decode_tokps={tps:.3f} per_seq_tokps={tps / b:.3f} "
               f"ttft_ms={ttft_ms:.0f} n_tokens={ntok}{rng}{note}", flush=True)
+
+    if args.profile:
+        # A separate generate AFTER the timed runs, so the profiler never touches a number
+        # the RESULT lines report. Under nsys this window is the whole report.
+        b = batches[0]
+        llm.start_profile()
+        dt, ntok = gen(b, args.decode)
+        llm.stop_profile()
+        print(f"PROFILE batch={b} n_tokens={ntok} wall_s={dt:.3f} "
+              f"tokps_incl_prefill={ntok / dt:.3f}", flush=True)
 
     if args.speculative_config:
         acc = speculative_acceptance(llm, tee.text())
@@ -779,6 +805,16 @@ def build_parser():
                          "ACCEPTANCE RATE is reported and asserted: a speculative config "
                          "that silently fails to draft shows up as unchanged throughput, "
                          "which is indistinguishable from 'speculation does not help here'.")
+    ap.add_argument("--max-num-batched-tokens", dest="max_num_batched_tokens", type=int,
+                    default=None,
+                    help="vLLM's per-step token budget. vLLM defaults to 8192 on a >=70 GiB "
+                         "card and 2048 below, so a small card emulated on a big one needs "
+                         "2048 here; --gpu-mem alone does not change it")
+    ap.add_argument("--profile", action="store_true",
+                    help="after the timed runs, decode once more (first --batches size, "
+                         "--decode tokens) between cudaProfilerStart/Stop in the worker. "
+                         "Run under `nsys profile --capture-range=cudaProfilerApi "
+                         "--cuda-graph-trace=node` to record just that window")
     ap.add_argument("--label", default="")
     return ap
 
