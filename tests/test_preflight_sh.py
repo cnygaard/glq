@@ -112,12 +112,28 @@ def _nvidia_smi_shim(tmp_path, driver):
     return shim
 
 
+def _getconf_shim(tmp_path, glibc):
+    """`getconf GNU_LIBC_VERSION` answering `glibc <glibc>`, or failing as on musl when
+    `glibc` is empty. The seam install.sh reads, like the gcc shim below."""
+    shim = tmp_path / f"shim-getconf-{glibc or 'musl'}"
+    shim.mkdir(exist_ok=True)
+    answer = f'echo "glibc {glibc}"; exit 0' if glibc else "exit 1"
+    (shim / "getconf").write_text(
+        f'#!/bin/sh\n[ "$1" = "GNU_LIBC_VERSION" ] && {{ {answer}; }}\nexit 1\n')
+    (shim / "getconf").chmod(0o755)
+    return shim
+
+
 def _preflight(distro, tmp_path, extra=(), gcc_version=None, trap_awk=False, pythons=None,
-               nvidia_smi=None):
+               nvidia_smi=None, glibc="2.39"):
+    """`glibc` defaults to the CPU floor itself, so a --cpu run passes on whatever machine
+    runs the suite; None leaves the real getconf in place."""
     osr = tmp_path / f"os-release-{distro}"
     osr.write_text(OS_RELEASE[distro])
     env = {**os.environ, "GLQ_OS_RELEASE": str(osr),
            "GLQ_HOME": str(tmp_path / "glqhome")}
+    if glibc is not None:
+        env["PATH"] = f"{_getconf_shim(tmp_path, glibc)}:{env['PATH']}"
     if pythons is not None:
         env["PATH"] = f"{_python_shims(tmp_path, pythons)}:{env['PATH']}"
     if nvidia_smi is not None:
@@ -267,6 +283,57 @@ def test_absent_gpu_is_a_warning_not_a_failure(tmp_path):
     proc = _preflight("ubuntu", tmp_path, extra=["--cpu"])
     assert proc.returncode == 0
     assert "cpu" in _out(proc).lower()
+
+
+# ------------------------------------------------------------ glibc floor of the CPU wheel
+
+def test_a_cpu_install_below_the_glibc_floor_stops_in_preflight(tmp_path):
+    """vLLM's CPU wheel is manylinux_2_39, and Ubuntu 22.04 ships glibc 2.35. Refused here,
+    before the PyTorch download, with the reason, and without the package advice, which
+    cannot fix a glibc."""
+    proc = _preflight("ubuntu", tmp_path, extra=["--cpu"], glibc="2.35")
+    out = _out(proc)
+    assert proc.returncode != 0, out
+    assert "glibc 2.35" in out and "2.39" in out and "NVIDIA GPU" in out, out
+    assert "install the packages above" not in out, out
+
+
+@pytest.mark.parametrize("glibc", ["2.39", "2.41", "3.0"])
+def test_glibc_at_or_above_the_floor_passes(tmp_path, glibc):
+    proc = _preflight("ubuntu", tmp_path, extra=["--cpu"], glibc=glibc)
+    assert proc.returncode == 0, _out(proc)
+    assert f"glibc:   {glibc}" in _out(proc), _out(proc)
+
+
+def test_the_glibc_check_compares_numbers_not_strings(tmp_path):
+    """2.4 sorts after 2.39 as text; as a version it is far below it."""
+    assert _preflight("ubuntu", tmp_path, extra=["--cpu"], glibc="2.4").returncode != 0
+
+
+def test_an_unreadable_glibc_is_not_refused(tmp_path):
+    """musl, or a getconf without GNU_LIBC_VERSION: nothing to compare, so no refusal from a
+    guess. pip decides whether the wheel installs."""
+    proc = _preflight("ubuntu", tmp_path, extra=["--cpu"], glibc="")
+    assert proc.returncode == 0, _out(proc)
+
+
+def test_a_gpu_machine_is_not_held_to_the_cpu_wheels_glibc(tmp_path):
+    """The CUDA build is a different wheel; Ubuntu 22.04 with an NVIDIA GPU still installs."""
+    proc = _preflight("ubuntu", tmp_path, nvidia_smi="620", glibc="2.35")
+    assert proc.returncode == 0, _out(proc)
+    assert "glibc" not in _out(proc), _out(proc)
+
+
+def test_the_floor_is_the_cpu_wheels_manylinux_tag():
+    """install.sh refuses early from a constant; cpu_wheel.py refuses from the wheel's own
+    name. The constant must be the tag the installer's fallback names."""
+    import sys
+    sys.path.insert(0, ROOT)
+    from glq.installer import cpu_wheel
+    with open(INSTALL_SH) as f:
+        m = re.search(r'^CPU_GLIBC_MIN="([0-9.]+)"$', f.read(), re.MULTILINE)
+    assert m, "install.sh has no CPU_GLIBC_MIN"
+    assert m.group(1) == cpu_wheel.FALLBACK_MANYLINUX.replace("_", "."), m.group(1)
 
 
 def test_it_reports_free_disk_because_the_stack_is_large(tmp_path):
@@ -458,7 +525,8 @@ def test_the_hint_installs_a_cxx_compiler_not_only_a_c_one(distro, tmp_path):
 def test_preflight_checks_for_a_cxx_compiler(tmp_path):
     """A C-only toolchain satisfies `command -v gcc` and tells the user they are ready.
     The check has to ask for what the build actually needs."""
-    src = open(INSTALL_SH).read()
+    with open(INSTALL_SH) as f:
+        src = f.read()
     block = src.split("# A C compiler is needed", 1)[-1].split("# GPU", 1)[0]
     assert "c++" in block or "g++" in block, (
         "pre-flight's compiler check accepts a C-only toolchain; glq needs C++")
@@ -620,7 +688,8 @@ def test_the_suse_compat_gcc_advice_is_no_longer_marked_unverified(tmp_path):
     and `zypper install -y gcc15-c++` installs /usr/bin/g++-15, which is exactly what
     NVCC_CCBIN then points at. The source-install leg failed there with 199 'unsupported
     GNU version' errors before this was confirmed."""
-    src = open(INSTALL_SH).read()
+    with open(INSTALL_SH) as f:
+        src = f.read()
     # MAX_NVCC_GCC pins it to the compat-compiler line; the package-hint line for suse
     # also mentions gcc-c++.
     suse_line = [ln for ln in src.splitlines() if "*suse*" in ln and "MAX_NVCC_GCC" in ln]

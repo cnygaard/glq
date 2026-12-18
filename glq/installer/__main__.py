@@ -93,7 +93,11 @@ GEMMA4_TRANSFORMERS = "transformers==5.25.1"
 #: `flashinfer-python==0.7.6.post1`, `humming-kernels[cu13]==0.1.20` and
 #: `transformers>=5.16.1,<5.26.0`. torch staying at 2.14.0 keeps its CUDA at 13.0, so the
 #: toolchain repin below is unchanged. All four declare `requires_python <3.15`, which
-#: install.sh enforces. The CPU path installs a GitHub-release wheel instead (`cpu_wheel.py`).
+#: install.sh enforces.
+#:
+#: The CPU path installs this same release's `+cpu` GitHub-release wheel (`cpu_wheel.py`).
+#: Moving the pin moves both, so check `cpu_wheel.FALLBACK_MANYLINUX` against the new
+#: release's CPU asset names, and install.sh's `CPU_GLIBC_MIN` against that tag.
 VLLM = "vllm==0.35.0"
 
 #: The `chat` extra's own spec in pyproject.toml. A bare `gradio` is what let pip settle on
@@ -180,8 +184,8 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
     if "vllm" in components:
         if device == "cpu":
             # vLLM's CPU backend is a GitHub-release wheel (`+cpu`), not on PyPI — a bare
-            # `vllm` spec would resolve the CUDA build. The transformers pin is
-            # model-bound (gemma-4), so it rides along unchanged.
+            # `vllm` spec would resolve the CUDA build. It comes from the same release as the
+            # CUDA pin, so the transformers pin matches it on both devices.
             import platform
 
             from . import cpu_wheel
@@ -190,7 +194,13 @@ def _install_python_extras(run: Runner, venv: Path, components, device: str = "c
                 raise SystemExit(
                     f"vLLM ships no CPU wheel for this architecture "
                     f"({platform.machine()}); CPU serving needs x86_64 or aarch64.")
-            url = cpu_wheel.latest_cpu_wheel_url(arch)
+            version = VLLM.split("==", 1)[1]
+            url = cpu_wheel.cpu_wheel_url(version, arch)
+            # Before anything is installed: below the wheel's glibc floor, pip would refuse
+            # it only after the rest of the resolve, with "not a supported wheel".
+            why = cpu_wheel.glibc_refusal(url, version)
+            if why:
+                raise SystemExit(why)
             wanted += cpu_wheel.cpu_install_args(url)[:1] + [GEMMA4_TRANSFORMERS]
             extra_pip_args = cpu_wheel.cpu_install_args(url)[1:]
         else:

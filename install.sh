@@ -67,6 +67,14 @@ MAX_PY_MINOR=14
 # on Fedora 45 is already past MAX_PY_MINOR while python3.14 sits beside it.
 PY_CANDIDATES="python3.14 python3.13 python3.12 python3"
 
+# The glibc vLLM's CPU build needs. Its wheels are tagged manylinux_2_39 from v0.30.0 through
+# the pinned v0.35.0, so Ubuntu 22.04 (2.35), Debian 12 (2.36) and RHEL 9 (2.34) cannot
+# install them, and glq supports CPU serving only on newer distributions. Checked here, before
+# the PyTorch download, rather than left to pip's "not a supported wheel" in stage 2. The
+# installer's cpu_wheel.py reads the same floor from the wheel's own name; a test keeps this
+# constant equal to the tag it names. GPU installs use the CUDA build and are not held to it.
+CPU_GLIBC_MIN="2.39"
+
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31merror: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -269,8 +277,28 @@ pick_python() {
     return 0
 }
 
+# This machine's glibc as MAJOR.MINOR, or nothing on musl or when getconf cannot say.
+host_glibc() {
+    local v
+    v=$(getconf GNU_LIBC_VERSION 2>/dev/null) || return 0
+    v=${v##* }                           # "glibc 2.39" -> "2.39"
+    case "$v" in
+        [0-9]*.[0-9]*) v=${v%%[!0-9.]*}; printf '%s' "$v" ;;
+    esac
+    return 0
+}
+
+# True when version $1 is below version $2, both MAJOR.MINOR, compared as numbers: as text
+# 2.4 sorts after 2.39.
+version_below() {
+    local a_major=${1%%.*} b_major=${2%%.*} a_minor b_minor
+    a_minor=${1#*.}; a_minor=${a_minor%%.*}
+    b_minor=${2#*.}; b_minor=${b_minor%%.*}
+    [ "$a_major" -lt "$b_major" ] || { [ "$a_major" -eq "$b_major" ] && [ "$a_minor" -lt "$b_minor" ]; }
+}
+
 preflight() {
-    local blockers=0
+    local blockers=0 glibc="" glibc_short=0
     detect_distro
     say ""
     say "Pre-flight checks"
@@ -354,6 +382,15 @@ preflight() {
         case " $DISTRO_ID " in
             *steamos*) warn "           SteamOS/Steam Deck is AMD; the CUDA fast path is unavailable there" ;;
         esac
+        # Only the CPU path is held to it: see CPU_GLIBC_MIN. An unreadable glibc (musl) is
+        # left to pip rather than refused on a guess.
+        glibc="$(host_glibc)"
+        if [ -n "$glibc" ] && version_below "$glibc" "$CPU_GLIBC_MIN"; then
+            warn "  glibc:   $glibc — vLLM's CPU build needs >= $CPU_GLIBC_MIN"
+            glibc_short=1
+        elif [ -n "$glibc" ]; then
+            say "  glibc:   $glibc (vLLM's CPU build needs >= $CPU_GLIBC_MIN)"
+        fi
     fi
 
     # No awk: openSUSE Tumbleweed and Photon base images ship none, and its absence both
@@ -374,6 +411,13 @@ preflight() {
         else
             say "  disk:    ${freeg} GB free in \$HOME"
         fi
+    fi
+
+    # Before the package advice: no package fixes a glibc, and main's "install the packages
+    # above" would send the user after the wrong thing.
+    if [ "$glibc_short" -eq 1 ]; then
+        say ""
+        die "glq serves on the CPU only on distributions with glibc >= $CPU_GLIBC_MIN (Ubuntu 24.04, Fedora 40, Debian 13 or newer): vLLM's CPU build needs it, and this machine has glibc $glibc. Use a newer distribution, or a machine with an NVIDIA GPU, where glq installs vLLM's CUDA build instead."
     fi
 
     if [ "$blockers" -gt 0 ]; then

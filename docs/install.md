@@ -37,6 +37,11 @@ Anything else is passed through to `python -m glq.installer`.
 
 ## CPU-only machines
 
+- **Distributions with glibc 2.39 or newer** (Ubuntu 24.04, Fedora 40, Debian 13 or later).
+  The CPU path installs vLLM's own CPU build from the same release as the GPU path's pin
+  (v0.35.0), and those wheels are tagged `manylinux_2_39`. Pre-flight refuses an older glibc
+  (Ubuntu 22.04 has 2.35, Debian 12 2.36, RHEL 9 2.34) before it downloads anything. GPU
+  installs use vLLM's CUDA build and are not held to this floor.
 - **CPU-only**: no GPU → the installer sets up vLLM's CPU backend and GLQ's own fused
   CPU kernels (AVX2 floor, AVX-512 tiers used when present); `--cpu` forces this on a
   GPU machine. Trellis checkpoints only — dense **or MoE** since 0.8.17 (e8p/shell need

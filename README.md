@@ -38,7 +38,8 @@ curl -fsSL https://raw.githubusercontent.com/cnygaard/glq/main/install.sh | bash
   per request on coding prompts. → [Speculative decoding](#speculative-decoding)
 - **`glq-chat`**: the same server planning behind a Gradio chat UI.
 - **CPU-only machines**: trellis checkpoints, dense or MoE, on vLLM's CPU backend with GLQ's
-  own kernels, at single-digit tok/s. → [docs/install.md](docs/install.md#cpu-only-machines)
+  own kernels, at single-digit tok/s, on distributions with glibc 2.39 or newer (Ubuntu
+  24.04 or later). → [docs/install.md](docs/install.md#cpu-only-machines)
 - **The quantizer**: 2–8 bpw with no group-size constraint, per-layer mixed precision on the
   E8 codebooks, per-layer resume (local or S3), and bit-exact deterministic kernels.
   → [Quantize your own model](#quantize-your-own-model)
@@ -419,7 +420,8 @@ Codebook details, kernels, CUDA-graph tuning and the source layout:
   driver is enough; a CUDA toolkit is needed only for the from-source fallback (and for
   FlashInfer's sampler on Blackwell, see above). Built for 24–32 GB cards, and measured on
   sm_86 (A10G), sm_89 (L4, L40S) and sm_120 (RTX PRO 4500, RTX PRO 6000).
-- **CPU-only** machines are supported: [docs/install.md](docs/install.md#cpu-only-machines).
+- **CPU-only** machines are supported on distributions with glibc 2.39 or newer (Ubuntu
+  24.04 or later): [docs/install.md](docs/install.md#cpu-only-machines).
 - **Distros**: tested end to end on Ubuntu. The installer's pre-flight also runs in Docker
   with a GPU on Debian, Fedora, AlmaLinux, Amazon Linux, Arch, Azure Linux and openSUSE
   (`tests/test_installer_distros.py`).
