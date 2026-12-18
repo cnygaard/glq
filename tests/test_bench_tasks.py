@@ -113,13 +113,16 @@ class _FakeOutput:
 
 class _FakeLLM:
     """Records what it was asked, answers correctly, at a chosen generation length."""
-    def __init__(self, ntok):
+    def __init__(self, ntok, text="the answer is \\boxed{42}"):
         self.ntok = ntok
+        self.text = text
         self.seen_msgs = None
+        self.seen_chat_kwargs = None
 
     def chat(self, msgs, sp, chat_template_kwargs=None, use_tqdm=None):
         self.seen_msgs = msgs
-        return [_FakeOutput("the answer is \\boxed{42}", self.ntok) for _ in msgs]
+        self.seen_chat_kwargs = chat_template_kwargs
+        return [_FakeOutput(self.text, self.ntok) for _ in msgs]
 
 
 class _FakeCtx:
@@ -182,6 +185,47 @@ def test_aime_gate_is_scoped_to_thinking_runs(monkeypatch):
                        {"sets": ["2026"], "budget": 32768, "min_mean_gen": 0})
     assert res2.value == 1.0
     assert res2.extra["mean_gen_tokens"] == 1800
+
+
+def test_aime_thinking_off_reaches_the_chat_template(monkeypatch):
+    """thinking=False has to SAY so to the template. Sending no kwarg leaves the template's
+    own default in charge, and the Qwen3.8 / Arete / SmolLM3 templates default to thinking,
+    so a "no-think" run on them reasoned anyway and looked like a deliberate measurement."""
+    from glq.bench.tasks import aime
+    _patch_rows(monkeypatch)
+    llm = _FakeLLM(ntok=900)
+    res, _ = aime.run(_FakeCtx(llm), {"sets": ["2026"], "budget": 32768, "thinking": False})
+    assert llm.seen_chat_kwargs == {"enable_thinking": False}
+    assert res.extra["closed_think"] == 0
+
+    llm = _FakeLLM(ntok=15000)
+    aime.run(_FakeCtx(llm), {"sets": ["2026"], "budget": 32768})
+    assert llm.seen_chat_kwargs == {"enable_thinking": True}
+
+
+def test_mmlu_pro_thinking_off_reaches_the_chat_template(monkeypatch):
+    from glq.bench.tasks import mmlu_pro
+    _patch_rows(monkeypatch)
+    monkeypatch.setattr(mmlu_pro, "_build", lambda n, system=None: (
+        [[{"role": "user", "content": f"q{i}"}] for i in range(n)], ["A"] * n))
+    llm = _FakeLLM(ntok=900, text="The answer is (A).")
+    res, _ = mmlu_pro.run(_FakeCtx(llm), {"n": 3, "budget": 16384, "thinking": False})
+    assert llm.seen_chat_kwargs == {"enable_thinking": False}
+    assert res.value == 1.0
+
+
+def test_aime_rejects_a_no_think_run_whose_answers_still_think(monkeypatch):
+    """The mirror of the thinking gate. With no reasoning parser the thought lands in the
+    text, so a closed think block in most answers means the switch did not take, and the
+    score would be a thinking score filed as a no-think one."""
+    from glq.bench.tasks import aime
+    _patch_rows(monkeypatch)
+    llm = _FakeLLM(ntok=9000, text="<think>long reasoning</think>\nso \\boxed{42}")
+    with pytest.raises(RuntimeError, match="thinking=False"):
+        aime.run(_FakeCtx(llm), {"sets": ["2026"], "budget": 32768, "thinking": False})
+    # A thinking run carries the same block and is fine.
+    res, _ = aime.run(_FakeCtx(llm), {"sets": ["2026"], "budget": 32768})
+    assert res.extra["closed_think"] == 3
 
 
 # ---- vLLM serving command builder --------------------------------------------

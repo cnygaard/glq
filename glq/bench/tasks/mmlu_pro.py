@@ -12,7 +12,8 @@ import time
 
 from ..record import BenchmarkResult, ThroughputResult
 from .parse import extract_mmlu_letter
-from .thinking import assert_engaged, build_turns, sampling
+from .thinking import (assert_engaged, assert_not_thinking, build_turns, chat_kwargs,
+                       closed_think_blocks, sampling)
 
 _LETTERS = "ABCDEFGHIJKLMNOP"
 
@@ -44,7 +45,7 @@ def run(ctx, config: dict):
 
     msgs, golds = _build(n, system)
     sp = sampling(config, budget)
-    chat_kw = {"enable_thinking": True} if thinking else {}
+    chat_kw = chat_kwargs(thinking)
     t0 = time.time()
     outs = ctx.handle.llm.chat(msgs, sp, chat_template_kwargs=chat_kw,
                                use_tqdm=getattr(ctx, "pbar_factory", None) or True)
@@ -69,6 +70,8 @@ def run(ctx, config: dict):
     mean_gen = gen / len(msgs) if msgs else 0.0
     assert_engaged(mean_gen, thinking=thinking, config=config,
                    floor=_DEFAULT_MIN_MEAN_GEN, system=system)
+    closed = closed_think_blocks(o.outputs[0].text for o in outs)
+    assert_not_thinking(closed, len(msgs), thinking=thinking)
 
     acc = correct / len(msgs)
     res = BenchmarkResult(
@@ -81,6 +84,7 @@ def run(ctx, config: dict):
                 "dataset": "TIGER-Lab/MMLU-Pro"},
         extra={"correct": correct, "n": len(msgs), "truncated": trunc,
                "no_answer": noans, "mean_gen_tokens": round(mean_gen, 1),
+               "closed_think": closed,
                # Per-item 1/0 in dataset order (the selection is deterministic:
                # shuffle(seed=0).select(range(n))), so two arms line up item-for-item and
                # can be compared with McNemar on the discordant pairs. Differencing two

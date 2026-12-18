@@ -35,6 +35,30 @@ def sampling(config: dict, budget: int, **extra):
                           **({"top_k": int(top_k)} if top_k else {}), **extra)
 
 
+def chat_kwargs(thinking: bool) -> dict:
+    """The template switch, always stated. Sending nothing for a no-think run leaves the
+    template's default in charge, and the Qwen3.8 / Arete / SmolLM3 templates default to
+    thinking, so the run reasoned anyway."""
+    return {"enable_thinking": bool(thinking)}
+
+
+def closed_think_blocks(texts) -> int:
+    """Completions that close a ``<think>`` block. With no reasoning parser the thought
+    stays in the text, so this counts the answers that reasoned (Qwen / SmolLM3 markup;
+    gemma-4 marks its thought differently and is not counted)."""
+    return sum(1 for t in texts if "</think>" in t)
+
+
+def assert_not_thinking(closed: int, total: int, *, thinking: bool) -> None:
+    """Raise when a thinking=False run reasoned in most of its answers: the switch did not
+    take, and the score would be a thinking score filed as a no-think one."""
+    if thinking or total == 0 or closed * 2 <= total:
+        return
+    raise RuntimeError(
+        f"thinking=False but {closed} of {total} completions closed a <think> block — the "
+        f"chat template did not switch reasoning off for this model.")
+
+
 def assert_engaged(mean_gen: float, *, thinking: bool, config: dict, floor: float,
                    system: str | None) -> None:
     """Raise unless generation length is consistent with reasoning having happened.
