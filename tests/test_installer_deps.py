@@ -216,12 +216,23 @@ def test_a_failed_template_fetch_does_not_abort_the_install():
 
 # ---- CPU-only machines get the vLLM +cpu wheel, not the CUDA one -------------------------
 
-def _pip_commands_cpu(components, monkeypatch):
-    """Hermetic: stub the release lookup — these tests assert argv shape, and the live
-    GitHub API is rate-limited and returns %2B-encoded URLs."""
+def _hermetic_cpu_release(monkeypatch, host=(2, 39)):
+    """Stub the release lookup and the host's glibc. These tests assert argv shape; the live
+    GitHub API is rate-limited, and the glibc is whatever machine runs the suite. Returns the
+    versions the installer asked the lookup for."""
     from glq.installer import cpu_wheel
-    monkeypatch.setattr(cpu_wheel, "latest_cpu_wheel_url",
-                        lambda arch, fetch=None: cpu_wheel.FALLBACK_X86)
+    asked = []
+
+    def lookup(version, arch, fetch=None):
+        asked.append(version)
+        return cpu_wheel.fallback_url(version, arch)
+    monkeypatch.setattr(cpu_wheel, "cpu_wheel_url", lookup)
+    monkeypatch.setattr(cpu_wheel, "host_glibc", lambda **kw: host)
+    return asked
+
+
+def _pip_commands_cpu(components, monkeypatch):
+    _hermetic_cpu_release(monkeypatch)
     seen = []
     M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
                              Path("/home/u/.glq/venv"), components, device="cpu")
@@ -230,8 +241,45 @@ def _pip_commands_cpu(components, monkeypatch):
 
 def test_cpu_install_uses_the_cpu_wheel_and_pytorch_cpu_index(monkeypatch):
     flat = _pip_commands_cpu(("core", "vllm"), monkeypatch)
-    assert "+cpu" in flat and "manylinux_2_34" in flat, f"no +cpu wheel URL:\n{flat}"
+    assert "+cpu-" in flat and "manylinux_2_" in flat, f"no +cpu wheel URL:\n{flat}"
     assert "download.pytorch.org/whl/cpu" in flat
+
+
+def test_the_cpu_wheel_is_the_same_vllm_as_the_cuda_pin(monkeypatch):
+    """One vLLM on both devices. The CPU path used to take whatever wheel it could find and
+    fell back to v0.29.0 for every release from v0.30.0 on, beside a transformers pinned for
+    the CUDA path's vLLM."""
+    asked = _hermetic_cpu_release(monkeypatch)
+    seen = []
+    M._install_python_extras(lambda cmd, **kw: seen.append([str(c) for c in cmd]),
+                             Path("/home/u/.glq/venv"), ("core", "vllm"), device="cpu")
+    pinned = M.VLLM.split("==", 1)[1]
+    assert asked == [pinned], asked
+    assert f"/v{pinned}/vllm-{pinned}+cpu-" in " ".join(" ".join(c) for c in seen)
+
+
+def test_a_cpu_install_below_the_wheels_glibc_stops_before_installing(monkeypatch):
+    """Ubuntu 22.04 (glibc 2.35) under a manylinux_2_39 wheel: one clear line, and nothing
+    downloaded first, rather than pip's "not a supported wheel on this platform"."""
+    import pytest
+    _hermetic_cpu_release(monkeypatch, host=(2, 35))
+    seen = []
+    with pytest.raises(SystemExit) as exc:
+        M._install_python_extras(lambda cmd, **kw: seen.append(cmd),
+                                 Path("/home/u/.glq/venv"), ("core", "vllm", "chat"),
+                                 device="cpu")
+    assert "glibc 2.35" in str(exc.value) and "glibc 2.39" in str(exc.value), exc.value
+    assert seen == []
+
+
+def test_a_gpu_install_never_checks_glibc(monkeypatch):
+    """The CUDA wheel's floor is PyPI's business; this check belongs to the CPU wheel only."""
+    from glq.installer import cpu_wheel
+
+    def no_check(**kw):
+        raise AssertionError("checked glibc on a GPU install")
+    monkeypatch.setattr(cpu_wheel, "host_glibc", no_check)
+    _vllm_pin(_pip_commands(("core", "vllm")))
 
 
 def test_cpu_install_never_names_bare_vllm(monkeypatch):
@@ -317,9 +365,7 @@ def test_nothing_installed_means_no_repin():
 
 
 def test_a_cpu_install_never_gets_a_cuda_toolchain(monkeypatch):
-    from glq.installer import cpu_wheel
-    monkeypatch.setattr(cpu_wheel, "latest_cpu_wheel_url",
-                        lambda arch, fetch=None: cpu_wheel.FALLBACK_X86)
+    _hermetic_cpu_release(monkeypatch)
     seen = _commands(("core", "vllm"), device="cpu")
     assert not any(_is_repin(c) for c in seen), seen
 
@@ -393,9 +439,7 @@ def test_the_kernel_download_runs_once_after_every_component_install():
 
 
 def test_a_cpu_install_never_downloads_flashinfer_kernels(monkeypatch):
-    from glq.installer import cpu_wheel
-    monkeypatch.setattr(cpu_wheel, "latest_cpu_wheel_url",
-                        lambda arch, fetch=None: cpu_wheel.FALLBACK_X86)
+    _hermetic_cpu_release(monkeypatch)
     assert not any(_is_download_kernels(c)
                    for c in _commands(("core", "vllm"), device="cpu"))
 
@@ -778,9 +822,7 @@ def test_a_dry_run_reads_no_kernel_plan(monkeypatch, tmp_path, capsys):
 
 
 def test_with_uv_the_cpu_wheel_resolves_across_both_indexes(monkeypatch, tmp_path):
-    from glq.installer import cpu_wheel
-    monkeypatch.setattr(cpu_wheel, "latest_cpu_wheel_url",
-                        lambda arch, fetch=None: cpu_wheel.FALLBACK_X86)
+    _hermetic_cpu_release(monkeypatch)
     _, seen = _uv_commands(monkeypatch, tmp_path, ("core", "vllm"), device="cpu")
     cmd = next(c for c in seen if "--extra-index-url" in c)
     assert cmd[cmd.index("--index-strategy") + 1] == "unsafe-best-match", cmd
