@@ -20,7 +20,9 @@ Other flags: `--dry-run` prints every command without running it; `--list` shows
 checkpoints and exits; `--start` / `--no-start` decide the handoff without being
 asked; `--no-modify-path` leaves your shell rc file alone (by default the venv's
 `bin/` is appended to `PATH` in `~/.bashrc` / `~/.zshrc` so `vllm`, `glq-chat` and
-`ninja` resolve by name in new shells).
+`ninja` resolve by name in new shells). The terminal you ran the installer in is not
+one of them: an installer cannot change its parent shell's `PATH`, so the last line
+it prints is the command to run there, `source ~/.bashrc` (or `~/.zshrc`).
 
 More flags, from `install.sh --help`:
 

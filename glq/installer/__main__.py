@@ -319,7 +319,9 @@ def _self_check(venv: Path, components, device: str | None,
     Docker; it is not an import-cache problem (invalidate_caches does not help), it is a
     torn environment, and only a new interpreter can see a consistent one.
     """
-    cmd = [str(_venv_bin(venv, "python")), "-m", "glq.installer", "--verify",
+    # -P: `-m` would otherwise put the current directory first on sys.path, and run from
+    # inside a glq checkout the check would verify the checkout's code, not this install.
+    cmd = [str(_venv_bin(venv, "python")), "-P", "-m", "glq.installer", "--verify",
            "--components", ",".join(components)]
     if device:
         cmd += ["--device", device]

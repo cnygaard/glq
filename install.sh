@@ -32,6 +32,7 @@ ALLOW_ROOT=0
 PREFLIGHT_ONLY=0
 ASSUME_NO_GPU=0
 MODIFY_PATH=1
+SOURCE_HINT=""                          # set by ensure_venv_on_path, printed at the end
 PASSTHRU=()
 
 # uv does the package installs: pip fetches one file at a time, uv downloads in parallel.
@@ -694,10 +695,10 @@ ensure_venv_on_path() {
         say "== $GLQ_VENV/bin is already on PATH — not touching shell rc files"
         return 0
     fi
-    local rc
+    local rc name
     case "$(basename "${SHELL:-bash}")" in
-        bash) rc="$HOME/.bashrc" ;;
-        zsh)  rc="$HOME/.zshrc" ;;
+        bash) name=".bashrc" ;;
+        zsh)  name=".zshrc" ;;
         *)
             # fish and friends do not speak POSIX `export`; writing bash syntax into
             # their config would break every new shell. Print the line, let the user
@@ -706,6 +707,10 @@ ensure_venv_on_path() {
             say '   export PATH="$PATH:'"$GLQ_VENV"'/bin"'
             return 0 ;;
     esac
+    rc="$HOME/$name"
+    # This terminal lacks the venv (was_on_path is 0 here) whether the line goes in now or
+    # an earlier install put it there, so the closing hint is owed either way.
+    SOURCE_HINT="source ~/$name"
     if [ -f "$rc" ] && grep -qF "$GLQ_VENV/bin" "$rc"; then
         say "== $rc already references $GLQ_VENV/bin — leaving it as is"
         return 0
@@ -716,18 +721,38 @@ ensure_venv_on_path() {
     fi
     say "== appending $GLQ_VENV/bin to PATH in $rc (opt out: --no-modify-path)"
     printf '\n# added by glq install.sh — lets ninja/vllm/glq-* resolve by name (remove with the export)\nexport PATH="$PATH:%s/bin"\n' "$GLQ_VENV" >> "$rc"
-    say "   takes effect in new shells; for this one: source $rc"
+    say "   takes effect in new terminals; for this one, see the last line of the install"
 }
 
 hand_over() {
     # GLQ_USE_UV carries the front-end choice: glq.installer does the vLLM, chat and extras
     # installs, and has to use what was chosen here, fallbacks included.
+    #
+    # PYTHONSAFEPATH=1 is `python -P` as an environment variable: Python leaves the current
+    # directory off sys.path. `-m` otherwise puts it first, so run from inside a glq checkout
+    # (a devcontainer terminal opens in the workspace), stage two imported the checkout's
+    # installer instead of the glq installed above. Measured 2026-12-19: glq 0.8.45 in the
+    # venv, with the vLLM and transformers pins of the older branch the checkout was on.
+    # The variable rather than the flag, because it is inherited: every release's installer
+    # verifies itself in a new `python -m glq.installer --verify`, and a venv kept from
+    # before glq 0.8.17 can be Python 3.10, which stops at -P but ignores the variable.
     say "== configuring"
     if [ "$DRY_RUN" -eq 1 ] && [ ! -x "$GLQ_VENV/bin/python" ]; then
-        say "  [dry-run] would run: GLQ_USE_UV=$USE_UV $GLQ_VENV/bin/python -m glq.installer ${PASSTHRU[*]:-}"
+        say "  [dry-run] would run: GLQ_USE_UV=$USE_UV PYTHONSAFEPATH=1 $GLQ_VENV/bin/python -m glq.installer ${PASSTHRU[*]:-}"
         return 0
     fi
-    GLQ_USE_UV="$USE_UV" "$GLQ_VENV/bin/python" -m glq.installer ${PASSTHRU[@]+"${PASSTHRU[@]}"}
+    GLQ_USE_UV="$USE_UV" PYTHONSAFEPATH=1 "$GLQ_VENV/bin/python" -m glq.installer ${PASSTHRU[@]+"${PASSTHRU[@]}"}
+}
+
+# The last thing printed. install.sh runs as a child of the user's shell, and no child can
+# change its parent's PATH: neither the export in ensure_venv_on_path nor sourcing the rc file
+# in here reaches the terminal the one-liner was typed into. Only the user can, so it goes
+# after glq-setup's summary, where it is still on screen when the install ends.
+say_source_hint() {
+    [ -n "$SOURCE_HINT" ] || return 0
+    say ""
+    say "glq-chat, glq-code and glq-setup run by name in new terminals. In this one, first run:"
+    say "    $SOURCE_HINT"
 }
 
 main() {
@@ -771,6 +796,7 @@ main() {
     install_glq
     ensure_venv_on_path
     hand_over
+    say_source_hint
 }
 
 main "$@"
