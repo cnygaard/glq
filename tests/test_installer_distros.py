@@ -110,11 +110,10 @@ DISTROS = [
     # rests on ID alone, unlike Ubuntu's `like=debian`), and the advised packages bring
     # 3.13.5 — after which pre-flight passes.
     Distro("debian",     "debian:13",                                      "apt-get"),
-    # Both current Fedoras, because they differ in the one way that decides whether GLQ can
-    # compile at all: 43 ships gcc 15.3.1, 44 ships gcc 16.1.1, and CUDA 13.0's
-    # crt/host_config.h refuses anything past 15. 44 is therefore the distro where the
-    # prebuilt wheel is not a convenience but the only thing that works.
-    Distro("fedora43",   "fedora:43",                                      "dnf"),
+    # Fedora 44 ships gcc 16.1.1, and CUDA 13.0's crt/host_config.h refuses anything past 15,
+    # so 44 is the distro where the prebuilt wheel is not a convenience but the only thing
+    # that works. Fedora 43 (gcc 15.3.1, where the source arm could build) left the matrix
+    # at its end of life.
     Distro("fedora",     "fedora:44",                                      "dnf"),
     # Fedora 45 keeps 44's compiler (gcc 16.2.1, so the source arm meets the same CUDA 13.0
     # ceiling) and is the first with a python3 past the 3.12-3.14 CI runs on: python3-3.15.2
@@ -123,6 +122,14 @@ DISTROS = [
     Distro("fedora45",   "fedora:45",                                      "dnf"),
     Distro("ubi9",      "registry.access.redhat.com/ubi9/ubi:latest",     "dnf"),
     Distro("almalinux",  "almalinux:9",                                    "dnf"),
+    # The EL10 pair. Both reach pkg_hint's RHEL branch (ID=rhel / ID=almalinux, ahead of the
+    # ID_LIKE=fedora both also declare), and unlike EL9 their default python3 is already 3.12:
+    # the advised `python3.12 python3.12-devel` resolve to python3 / python3-devel 3.12.16.
+    # gcc is 14.4.1, inside CUDA 13.0's ceiling, so the source arm can build; glibc is 2.39,
+    # the CPU floor. Kitten (VERSION_ID=10) ships no `which`; UBI 10 (10.3) does. All read
+    # from the images after running the advised dnf line, 2026-12-19.
+    Distro("almalinux10", "almalinux:10-kitten",                           "dnf"),
+    Distro("ubi10",      "redhat/ubi10:latest",                            "dnf"),
     Distro("amazon2023", "amazonlinux:2023",                               "dnf"),
     Distro("arch",       "archlinux:latest",                               "pacman"),
     # Azure Linux 4.0 (beta channel — Microsoft has not published a 4.x tag under
@@ -311,7 +318,7 @@ bash -c "$(printf '%s' "$CMD" | sed 's/sudo //g')" >/tmp/pkg.log 2>&1
 #     in vLLM's startup shells out to /usr/bin/which rather than using shutil.which, and
 #     `which` is its own package on RPM distros. Debian-family images ship it, which is why
 #     ubuntu never hit this. It fails before the gcc-version question is even reached, so
-#     without this it masks the thing fedora:43 exists to test.
+#     without this it masks the compiler check the Fedora entries are there for.
 if ! command -v useradd >/dev/null 2>&1 || ! command -v su >/dev/null 2>&1 \
    || ! command -v which >/dev/null 2>&1; then
     {   if   command -v dnf     >/dev/null 2>&1; then dnf install -y shadow-utils util-linux which
