@@ -130,6 +130,15 @@ DISTROS = [
     # from the images after running the advised dnf line, 2026-12-19.
     Distro("almalinux10", "almalinux:10-kitten",                           "dnf"),
     Distro("ubi10",      "redhat/ubi10:latest",                            "dnf"),
+    # Rocky Linux, the official image (rockylinux:latest = 10.3, built 2026-11-13; the
+    # rockylinux/rockylinux:latest name is a stale 8.6 from 2022). Same RHEL branch
+    # (ID=rocky, ID_LIKE="rhel centos fedora"), but a different base: it preinstalls the
+    # full curl rather than curl-minimal, and python3 3.12.16, with no gcc and no `which`.
+    # After the advised dnf line: python3.12 / -devel resolve to python3 / python3-devel
+    # 3.12.16, gcc 14.4.1, glibc 2.39, and pre-flight passes (read in the image,
+    # 2026-12-19). `latest` follows Rocky's newest major, so the matrix meets the next one
+    # when it ships.
+    Distro("rocky",      "rockylinux:latest",                              "dnf"),
     Distro("amazon2023", "amazonlinux:2023",                               "dnf"),
     Distro("arch",       "archlinux:latest",                               "pacman"),
     # Azure Linux 4.0 (beta channel — Microsoft has not published a 4.x tag under
