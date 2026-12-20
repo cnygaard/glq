@@ -34,10 +34,12 @@ OS_RELEASE = {
     "rhel": 'ID="rhel"\nID_LIKE="fedora"\nVERSION_ID="9.4"\nPRETTY_NAME="Red Hat Enterprise Linux 9.4"\n',
     "rocky": 'ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.4"\n',
     "almalinux": 'ID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="9.4"\n',
-    # EL10, as read from almalinux:10-kitten and redhat/ubi10 (2026-12-19). Both also name
-    # fedora in ID_LIKE, so the RHEL branch must keep matching ahead of Fedora's.
+    # EL10, as read from almalinux:10-kitten, redhat/ubi10 and rockylinux:latest
+    # (2026-12-19). All three also name fedora in ID_LIKE, so the RHEL branch must keep
+    # matching ahead of Fedora's.
     "almalinux10": 'ID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10"\n',
     "rhel10": 'ID="rhel"\nID_LIKE="centos fedora"\nVERSION_ID="10.3"\n',
+    "rocky10": 'ID="rocky"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.3"\n',
     "arch": 'ID=arch\nPRETTY_NAME="Arch Linux"\n',
     "manjaro": 'ID=manjaro\nID_LIKE=arch\n',
     "amzn": 'ID="amzn"\nVERSION_ID="2023"\nPRETTY_NAME="Amazon Linux 2023"\n',
@@ -176,7 +178,7 @@ def _out(proc):
 @pytest.mark.parametrize("distro,expect", [
     ("ubuntu", "apt-get"), ("debian", "apt-get"),
     ("fedora", "dnf"), ("rhel", "dnf"), ("rocky", "dnf"), ("amzn", "dnf"),
-    ("almalinux10", "dnf"), ("rhel10", "dnf"),
+    ("almalinux10", "dnf"), ("rhel10", "dnf"), ("rocky10", "dnf"),
     ("arch", "pacman"), ("manjaro", "pacman"),
     ("azurelinux", "dnf"), ("azurelinux3", "tdnf"), ("mariner", "tdnf"),
     ("opensuse", "zypper"),
@@ -391,7 +393,7 @@ def _newest_python_named(hint):
 
 
 @pytest.mark.parametrize("distro", ["rhel", "rocky", "almalinux", "amzn", "almalinux10",
-                                    "rhel10"])
+                                    "rhel10", "rocky10"])
 def test_rhel_family_hint_names_python_312_or_newer(distro, tmp_path):
     """RHEL 9 and Amazon Linux 2023 default to python3.9. Unless the hint names an
     explicit >= 3.12 interpreter, following it leaves the user exactly where they started:
@@ -439,7 +441,7 @@ def test_the_fedora_hint_installs_python_314(distro, tmp_path):
 
 
 @pytest.mark.parametrize("distro", ["rhel", "rocky", "almalinux", "amzn", "almalinux10",
-                                    "rhel10"])
+                                    "rhel10", "rocky10"])
 def test_rhel_family_hint_does_not_ask_for_curl(distro, tmp_path):
     """These images preinstall `curl-minimal`, which *conflicts* with `curl`:
 
@@ -655,6 +657,7 @@ def test_preflight_computes_free_disk_without_awk(tmp_path):
 # Debian-family.
 
 @pytest.mark.parametrize("distro", ["fedora", "rhel", "rocky", "almalinux", "amzn",
+                                    "almalinux10", "rocky10",
                                     "azurelinux", "mariner", "opensuse"])
 def test_rpm_family_hint_names_which(distro, tmp_path):
     proc = _preflight(distro, tmp_path)
