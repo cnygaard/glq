@@ -367,6 +367,25 @@ def _offloadable_bytes(state_dict: dict, mtp_is_loaded: bool = False,
     return ple, expert, nontext
 
 
+def _map_rate(bpw_map: dict, virtual_prefix: str, stored_prefixes) -> int:
+    """A sublayer's rate from a per-linear ``bpw_map``.
+
+    A map is keyed by the STORED names, config.json's ``layer_bpw`` keys. A routed expert's
+    gate/up is quantized as one matrix under a virtual name (``experts.{e}.gate_up_proj``)
+    and stored as two (``gate_proj``/``up_proj``, ``w1``/``w3``); some checkpoints store the
+    down projection under another leaf too (``w2``). So each stored name is looked up, then
+    the virtual name (sensitivity.allocate_bpw keys its output that way), then ``default``,
+    then 2, and every stored name of the one matrix must come out at the same rate."""
+    fallback = bpw_map.get(virtual_prefix, bpw_map.get('default', 2))
+    rates = {p: bpw_map.get(p, fallback) for p in stored_prefixes}
+    if len(set(rates.values())) > 1:
+        raise ValueError(
+            f"{virtual_prefix} is quantized as one matrix, stored as {sorted(rates)}, but the "
+            f"bpw map gives them different rates {rates}; a jointly quantized gate/up takes "
+            f"one rate")
+    return next(iter(rates.values()))
+
+
 def _artifact_padded_weights(arts: dict) -> int:
     """Padded weight count (m_pad * n_pad) for a quantized sublayer's artifact dict.
 
@@ -5180,6 +5199,16 @@ def quantize(
             all_artifacts[f"{sd_prefix}.{layer_idx}.{gate_name}"] = gate_arts
             all_artifacts[f"{sd_prefix}.{layer_idx}.{up_name}"] = up_arts
 
+        def _stored_names(name):
+            """The checkpoint prefixes `_store_artifacts` writes `name` under."""
+            if name in moe_gate_up:
+                stored = moe_gate_up[name][:2]
+            elif name in gate_up_fusion:
+                stored = gate_up_fusion[name][3:5]
+            else:
+                stored = (moe_save_name.get(name, name),)
+            return [f"{sd_prefix}.{layer_idx}.{s}" for s in stored]
+
         # Quantize each linear sublayer
         # Filter to quantizable sublayers
         quant_names = []
@@ -5225,19 +5254,23 @@ def quantize(
                             and 'shared' not in n]
             non_expert_names = [n for n in quant_names if n not in expert_names]
 
+            def _sub_bpw(name):
+                """A sublayer's target bpw: from the map through its stored names (a joint
+                expert gate/up is stored as two), 2 on a profiling pass, else the uniform rate."""
+                if bpw_map is not None:
+                    return _map_rate(bpw_map, f"{sd_prefix}.{layer_idx}.{name}",
+                                     _stored_names(name))
+                if mixed_precision:
+                    return 2
+                return bpw
+
             def _quantize_one(name, dev=device):
                 """Quantize a single sublayer on ``dev``. Returns (name, W_hat, artifacts,
                 metrics); W stays where it is, the trellis quantizer copies it to its
                 codebook's device."""
                 mod = linears[name]
                 W = mod.weight.data
-                layer_prefix = f"{sd_prefix}.{layer_idx}.{name}"
-                if bpw_map is not None:
-                    sub_bpw = bpw_map.get(layer_prefix, bpw_map.get('default', 2))
-                elif mixed_precision:
-                    sub_bpw = 2
-                else:
-                    sub_bpw = bpw
+                sub_bpw = _sub_bpw(name)
                 H_gpu = hessians[name].to(dev)
                 W_hat, artifacts, metrics = quantize_layer_e8_shell_rht(
                     W, H_gpu, expert_codebooks.get(dev, codebook), bpw=sub_bpw,
@@ -5263,25 +5296,13 @@ def quantize(
                     rec['shape'] = list(mod.weight.shape)
                 all_layer_metrics[layer_prefix] = rec
 
-            def _sub_bpw(name):
-                """Resolve a sublayer's target bpw (same logic as _quantize_one)."""
-                layer_prefix = f"{sd_prefix}.{layer_idx}.{name}"
-                if bpw_map is not None:
-                    return bpw_map.get(layer_prefix, bpw_map.get('default', 2))
-                if mixed_precision:
-                    return 2
-                return bpw
-
             # Non-experts: sequential (few, large, may share GPU resources)
             for name in non_expert_names:
                 t0 = time.perf_counter()
                 name, W_hat, artifacts_cpu, metrics = _quantize_one(name)
                 _collect_result(name, W_hat, artifacts_cpu, metrics)
                 dt = time.perf_counter() - t0
-                sub_bpw_label = ""
-                if mixed_precision:
-                    lp = f"{sd_prefix}.{layer_idx}.{name}"
-                    sub_bpw_label = f"{bpw_map.get(lp, 2) if bpw_map else 2}b"
+                sub_bpw_label = f"{_sub_bpw(name)}b" if mixed_precision else ""
                 print(f"  {name:30s} {str(tuple(linears[name].weight.shape)):20s} "
                       f"SQNR={metrics['sqnr']:5.1f}dB  "
                       f"Ws={metrics['Wscale']:.3f}  {sub_bpw_label}  {dt:.1f}s")

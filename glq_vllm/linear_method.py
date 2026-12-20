@@ -202,15 +202,27 @@ def _glq_weight_loader(param, loaded_weight, *args, **kwargs):
                 off = 0 if shard_id == 'w1' else slot.shape[0] // 2
                 slot[off:off + loaded_weight.shape[0]].copy_(loaded_weight)
             else:
-                # Full per-expert copy (w2/down, or non-split). Resize the slot
-                # if its allocated shape doesn't match the loaded weight.
+                # Full per-expert copy (w2/down, or non-split). A slot of another shape is
+                # resized only while the stacked buffer holds no expert yet (a sentinel sized
+                # by its first load): resizing re-allocates ALL experts as zeros, so after a
+                # load it would drop every expert loaded before and serve them as zeros.
                 if slot.shape != loaded_weight.shape:
+                    if getattr(param, '_glq_expert_loaded', False):
+                        name = args[0] if args and isinstance(args[0], str) else \
+                            kwargs.get('weight_name', '<unnamed>')
+                        raise ValueError(
+                            f"GLQ MoE load: {name} expert {expert_id} shard {shard_id} is "
+                            f"{tuple(loaded_weight.shape)}, but this layer's stacked buffer "
+                            f"already holds experts of {tuple(slot.shape)}. Every expert of a "
+                            f"layer's projection must share one shape (one rate); "
+                            f"re-allocating would zero the experts already loaded.")
                     new_shape = list(param.data.shape)
                     for d in range(loaded_weight.dim()):
                         new_shape[d + 1] = loaded_weight.shape[d]
                     param.data = torch.zeros(new_shape, dtype=param.data.dtype,
                                              device=param.data.device)
                 param.data[expert_id].copy_(loaded_weight)
+            param._glq_expert_loaded = True
         elif param.data.dim() == 1 and loaded_weight.dim() == 0:
             # Per-expert scalar (Wscale, inv_resid_scale): param is (num_experts,)
             param.data[expert_id] = loaded_weight.item()

@@ -212,6 +212,55 @@ def test_gemma4_expert_split_then_loader_reassemble():
 
 
 # --------------------------------------------------------------------------- #
+# A per-expert shape mismatch once SOME experts are loaded is an error. The loader
+# used to re-allocate the whole stacked buffer as zeros and copy the one expert in,
+# so every expert loaded before it was lost and the model served all-zero experts
+# without a word. A resize is still fine while the buffer holds no expert yet
+# (a sentinel sized on its first load).
+# --------------------------------------------------------------------------- #
+
+@requires_glq_vllm
+def test_a_mismatched_down_after_loaded_experts_raises_and_keeps_them():
+    E, m, nb = 4, 64, 8
+    torch.manual_seed(6)
+    down = torch.randint(-32768, 32767, (E, m, nb), dtype=torch.int16)
+    w2 = _param(torch.zeros(E, m, nb, dtype=torch.int16))
+    for e in (0, 1):
+        _glq_weight_loader(w2, down[e].clone(), "layers.3.mlp.experts.w2_trellis_packed2",
+                           shard_id="w2", expert_id=e)
+    wrong = torch.ones(m, 2 * nb, dtype=torch.int16)        # e.g. another rate's packed width
+    with pytest.raises(ValueError, match=r"layers\.3\.mlp\.experts\.w2_trellis_packed2.*expert 2"):
+        _glq_weight_loader(w2, wrong, "layers.3.mlp.experts.w2_trellis_packed2",
+                           shard_id="w2", expert_id=2)
+    assert w2.data.shape == (E, m, nb)
+    assert torch.equal(w2.data[:2], down[:2]), "the experts loaded before were zeroed"
+
+
+@requires_glq_vllm
+def test_a_mismatched_gate_half_after_loaded_experts_raises():
+    E, inter, nb = 3, 32, 8
+    w13 = _param(torch.zeros(E, 2 * inter, nb, dtype=torch.int16))
+    half = torch.ones(inter, nb, dtype=torch.int16)
+    _glq_weight_loader(w13, half, "n13", shard_id="w1", expert_id=0)
+    _glq_weight_loader(w13, half, "n13", shard_id="w3", expert_id=0)
+    with pytest.raises(ValueError, match=r"n13.*expert 1.*w1"):
+        _glq_weight_loader(w13, torch.ones(inter + 16, nb, dtype=torch.int16), "n13",
+                           shard_id="w1", expert_id=1)
+    assert torch.equal(w13.data[0], torch.ones(2 * inter, nb, dtype=torch.int16))
+
+
+@requires_glq_vllm
+def test_a_sentinel_is_still_sized_by_its_first_load():
+    E, m, nb = 4, 64, 8
+    torch.manual_seed(7)
+    down = torch.randint(-32768, 32767, (E, m, nb), dtype=torch.int16)
+    w2 = _param(torch.zeros(E, 1, 1, dtype=torch.int16))       # (E,1,1) sentinel
+    for e in (2, 0, 3, 1):                                       # any load order
+        _glq_weight_loader(w2, down[e].clone(), "n2", shard_id="w2", expert_id=e)
+    assert torch.equal(w2.data, down)
+
+
+# --------------------------------------------------------------------------- #
 # Stage-3 (5/6 bpw) MoE serving regression guard.
 #
 # create_weights registers a (E,1,1) Qidxs3 PLACEHOLDER for <=4 bpw checkpoints
