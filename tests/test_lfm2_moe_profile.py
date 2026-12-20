@@ -376,7 +376,8 @@ def quantized(tmp_path_factory):
         f.write(_LICENSE_TEXT)
 
     out = str(tmp_path_factory.mktemp("lfm2_tiny_glq"))
-    with pytest.MonkeyPatch.context() as mp:
+    with pytest.MonkeyPatch.context() as mp, \
+            pytest.warns(UserWarning, match="nsamples=1 is low"):     # deliberate: 1 x 64 tokens
         mp.setitem(qm._CALIB_CORPORA, "wikitext", lambda _n: [("fixed", _CALIB_TEXT)])
         mp.setenv("GLQ_TRELLIS_VARIANT", "3inst")
         avg = qm.quantize(model_name=src, output_dir=out, bpw=2, nsamples=1, seqlen=64,
@@ -440,7 +441,8 @@ def test_bf16_and_fp32_tensors_outside_the_linears_are_copied_verbatim(quantized
 @pytest.mark.slow
 def test_layer_bpw_lists_exactly_the_artifacts(quantized):
     _, out, _ = quantized
-    cfg = json.load(open(os.path.join(out, "config.json")))
+    with open(os.path.join(out, "config.json")) as f:
+        cfg = json.load(f)
     keys = set(_tensors(out))
     roots = {k[: -len(".trellis_packed")] for k in keys if k.endswith(".trellis_packed")}
     assert cfg["architectures"] == [ARCH]
