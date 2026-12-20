@@ -209,6 +209,33 @@ def test_a_failing_subprocess_check_still_fails_the_install(offline, monkeypatch
     assert "GLQ is installed" not in out
 
 
+def test_the_self_check_imports_the_venv_glq_not_the_current_directory(tmp_path, monkeypatch):
+    """`python -m` puts the current directory first on sys.path. `glq-setup` run from inside
+    a glq checkout (a devcontainer terminal opens in the workspace) would otherwise verify
+    the checkout's code rather than the install it just made."""
+    def tree(root, label):
+        pkg = root / "glq" / "installer"
+        pkg.mkdir(parents=True)
+        (root / "glq" / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        (pkg / "__main__.py").write_text(f"print({label!r})\n")
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(0o755)
+    tree(tmp_path / "site", "venv glq")
+    tree(tmp_path / "checkout", "checkout glq")
+    monkeypatch.chdir(tmp_path / "checkout")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "site"))
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+
+    rc, out = M._self_check(venv, ["core"], None)
+    assert rc == 0, out
+    assert out.strip() == "venv glq", out
+
+
 def test_the_device_travels_to_the_subprocess_check(offline, monkeypatch):
     """A cpu install must not have the CUDA rows probed in the child either."""
     monkeypatch.setattr(M.hardware, "ram_bytes", lambda *a, **k: int(32 * GIB))

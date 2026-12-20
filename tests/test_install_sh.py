@@ -475,11 +475,74 @@ def test_a_pip_conf_mirror_keeps_pip_but_a_cache_dir_does_not(tmp_path):
 
 def test_the_choice_is_handed_to_stage_two(tmp_path):
     """`glq-setup` does the vLLM, chat and extras installs, so it has to use the same front
-    end install.sh chose."""
+    end install.sh chose. The dry-run line shows the whole environment stage two gets."""
     uv = _run_clean(["--dry-run", "--yes"], tmp_path).stdout
-    assert re.search(r"would run: GLQ_USE_UV=1 \S+/bin/python -m glq.installer", uv), uv
+    assert re.search(r"would run: GLQ_USE_UV=1 PYTHONSAFEPATH=1 \S+/bin/python -m glq.installer",
+                     uv), uv
     pip = _run_clean(["--dry-run", "--yes", "--no-uv"], tmp_path).stdout
-    assert re.search(r"would run: GLQ_USE_UV=0 \S+/bin/python -m glq.installer", pip), pip
+    assert re.search(r"would run: GLQ_USE_UV=0 PYTHONSAFEPATH=1 \S+/bin/python -m glq.installer",
+                     pip), pip
+
+
+# ---------------------------- stage two imports the venv's glq, not the current directory's
+#
+# `python -m` puts the current directory first on sys.path. Run from inside a glq checkout (a
+# devcontainer terminal opens in the workspace, and so does a contributor's), install.sh's
+# `$GLQ_VENV/bin/python -m glq.installer` imported the CHECKOUT's installer rather than the
+# glq it had just installed. Measured 2026-12-19: glq 0.8.45 in the venv, and beside it vLLM
+# 0.29.0+cpu, transformers 5.17.0 and torch 2.13.0+cpu, the pins of the older branch the
+# checkout was on.
+
+def _glq_tree(root, label):
+    """A stand-in glq whose installer prints which copy ran. Like `_self_check` in every
+    release, it then starts `python -m glq.installer --verify` in a new interpreter, which
+    finds glq the same way."""
+    pkg = root / "glq" / "installer"
+    pkg.mkdir(parents=True)
+    (root / "glq" / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("")
+    (pkg / "__main__.py").write_text(
+        "import subprocess, sys\n"
+        f"print({label!r}, ' '.join(sys.argv[1:]) or 'installer', flush=True)\n"
+        "if '--verify' not in sys.argv:\n"
+        "    subprocess.run([sys.executable, '-m', 'glq.installer', '--verify'], check=True)\n")
+
+
+def _hand_over_from(tmp_path, cwd):
+    """Run install.sh's hand_over() for real, from `cwd`. The venv's python is this
+    interpreter, and the venv's glq is a stand-in on PYTHONPATH, which sys.path puts after
+    the current directory and before site-packages."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(0o755)
+    site = tmp_path / "site"
+    _glq_tree(site, "venv glq")
+    script = f'''
+        set -euo pipefail
+        IFS=$'\\n\\t'
+        GLQ_VENV="{venv}"; DRY_RUN=0; USE_UV=1; PASSTHRU=()
+        say() {{ :; }}
+        source <(sed -n '/^hand_over()/,/^}}/p' "{os.path.abspath(INSTALL_SH)}")
+        hand_over
+    '''
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env["PYTHONPATH"] = str(site)
+    return subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True,
+                          env=env, timeout=60)
+
+
+def test_stage_two_runs_the_venv_installer_from_inside_a_glq_checkout(tmp_path):
+    checkout = tmp_path / "checkout"
+    _glq_tree(checkout, "checkout glq")
+    proc = _hand_over_from(tmp_path, cwd=checkout)
+    assert proc.returncode == 0, proc.stderr
+    assert "checkout glq" not in proc.stdout, (
+        f"stage two imported glq from the current directory:\n{proc.stdout}")
+    assert proc.stdout.splitlines() == ["venv glq installer", "venv glq --verify"], (
+        "the installer's own --verify child must find the venv's glq too, in released "
+        f"versions as well as this one:\n{proc.stdout}")
 
 
 def test_no_uv_is_documented_in_help():
@@ -715,6 +778,60 @@ def test_no_modify_path_still_exports_for_this_process(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "EXPORTED" in proc.stdout, proc.stdout + proc.stderr
     assert not (tmp_path / ".bashrc").exists(), "--no-modify-path must not write rc files"
+
+
+# ------------------------------------------- the terminal that ran the installer
+#
+# install.sh runs as a child of the user's shell. The rc-file line reaches new terminals, and
+# the export in ensure_venv_on_path reaches this script and what it starts, but no child
+# process can change its parent's PATH: the terminal the one-liner was typed into still cannot
+# find glq-chat. Sourcing the rc file in here would change only this script's own environment.
+# The user has to run `source ~/.bashrc` themselves, so that is the last thing printed. Said
+# mid-run, it scrolled away under glq-setup's summary.
+
+def _last_line(stdout):
+    return [ln.strip() for ln in stdout.splitlines() if ln.strip()][-1]
+
+
+@pytest.mark.parametrize("shell,rc", [("/bin/bash", ".bashrc"), ("/usr/bin/zsh", ".zshrc")])
+def test_the_last_line_sources_the_rc_file(tmp_path, shell, rc):
+    home = tmp_path / "h"
+    home.mkdir()
+    proc = _run_home(["--dry-run", "--yes"], home, extra_env={"SHELL": shell})
+    assert proc.returncode == 0, proc.stderr
+    assert _last_line(proc.stdout) == f"source ~/{rc}", proc.stdout
+
+
+def test_a_rerun_from_a_terminal_without_the_venv_still_says_to_source(tmp_path):
+    """The rc file already has the line (an earlier install), but this terminal was opened
+    before it, or has not read it since."""
+    home = tmp_path / "h"
+    home.mkdir()
+    (home / ".bashrc").write_text(f'export PATH="$PATH:{home}/.glq/venv/bin"\n')
+    proc = _run_home(["--dry-run", "--yes"], home)
+    assert proc.returncode == 0, proc.stderr
+    assert _last_line(proc.stdout) == "source ~/.bashrc", proc.stdout
+
+
+def test_no_source_hint_when_this_terminal_already_finds_the_venv(tmp_path):
+    home = tmp_path / "h"
+    home.mkdir()
+    proc = _run_home(["--dry-run", "--yes"], home,
+                     path=os.environ["PATH"] + ":" + str(home / ".glq" / "venv" / "bin"))
+    assert proc.returncode == 0, proc.stderr
+    assert "source ~/" not in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("args,env", [(["--no-modify-path"], {}),
+                                      ([], {"SHELL": "/usr/bin/fish"})])
+def test_no_source_hint_without_an_rc_file_written(tmp_path, args, env):
+    """--no-modify-path writes nothing, and fish gets the line to place itself, so there is
+    no file that would put the venv on PATH."""
+    home = tmp_path / "h"
+    home.mkdir()
+    proc = _run_home(["--dry-run", "--yes", *args], home, extra_env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "source ~/" not in proc.stdout, proc.stdout
 
 
 def test_in_process_export_does_not_suppress_the_rc_append(tmp_path):
