@@ -73,3 +73,37 @@ def test_gate_up_halves_are_32_row_aligned():
 def test_dims_must_be_tileable():
     with pytest.raises(ValueError, match="16"):
         trellis_moe_shapes(num_experts=2, hidden_size=250, inter=128, w13_out=256, bpw=4)
+
+
+# ---- a mixed-bpw map: gate/up (w13) and down (w2) of one layer at their own rates ----
+
+@pytest.mark.parametrize("b13,b2", [(5, 4), (4, 6), (3, 5), (6, 6)])
+def test_w13_and_w2_take_their_own_rates(b13, b2):
+    s = trellis_moe_shapes(num_experts=4, hidden_size=512, inter=256, w13_out=512,
+                           bpw=b13, w2_bpw=b2)
+    for pfx, b in (("w13", b13), ("w2", b2)):
+        want = trellis_moe_shapes(num_experts=4, hidden_size=512, inter=256, w13_out=512,
+                                  bpw=b)
+        for leaf in ("trellis_packed", "trellis_packed2", "SU", "SV", "Wscale",
+                     "inv_resid_scale2"):
+            assert s[f"{pfx}_{leaf}"] == want[f"{pfx}_{leaf}"], (pfx, leaf)
+
+
+def test_an_arena_slot_is_sized_per_projection():
+    from glq_vllm.moe_shapes import arena_shapes, bytes_per_slot
+    dims = dict(hidden_size=512, inter=256, w13_out=512)
+    a = arena_shapes(3, bpw=5, w2_bpw=4, **dims)
+    assert a["w13_trellis_packed2"][-1] == 16 * 1 and a["w2_trellis_packed2"] == (3, 1, 1)
+    mixed = bytes_per_slot(bpw=5, w2_bpw=4, **dims)
+    five, four = bytes_per_slot(bpw=5, **dims), bytes_per_slot(bpw=4, **dims)
+    assert four < mixed < five
+    # exactly five's w13 bytes plus four's w2 bytes
+    w13 = lambda b: sum(v for k, v in _slot_bytes(b, dims).items() if k.startswith("w13"))
+    w2 = lambda b: sum(v for k, v in _slot_bytes(b, dims).items() if k.startswith("w2"))
+    assert mixed == w13(5) + w2(4)
+
+
+def _slot_bytes(bpw, dims):
+    from glq_vllm.moe_shapes import _itemsize, arena_shapes
+    import math
+    return {k: math.prod(v) * _itemsize(k) for k, v in arena_shapes(1, bpw=bpw, **dims).items()}

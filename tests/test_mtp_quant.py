@@ -94,8 +94,8 @@ def test_mtp_bpw_defaults_to_the_models_own_bpw():
 
 def test_a_fractional_model_bpw_still_yields_an_integer_mtp_bpw():
     """Mixed/fractional bpw is a per-layer *average* for the decoder, but the MTP head is one
-    layer quantized at one rung — and trellis supports uniform integer bpw only (2-4 native,
-    5-8 stacked RVQ). Rounding DOWN keeps it on a supported rung and errs toward the smaller
+    layer quantized at one rung — and trellis takes integer rates only (2-4 native, 5-8
+    stacked RVQ). Rounding DOWN keeps it on a supported rung and errs toward the smaller
     draft, which is the safe direction on the card that motivated this."""
     from glq.quantize_model import resolve_mtp_bpw
     assert resolve_mtp_bpw(None, model_bpw=3.5) == 3

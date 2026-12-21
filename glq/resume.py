@@ -275,29 +275,35 @@ def dequantize_artifacts(arts, in_features, out_features, codebook_type,
         # hatWr_norm * Wscale)`) keeps the op order identical, which is what byte-identical
         # resume actually requires.
         from .trellis import decode_layer, decode_layer_nstage   # noqa: PLC0415
+        from .trellis import trellis_stage_codebooks             # noqa: PLC0415
         from .rht import RHT                             # noqa: PLC0415
         if codebook is None:
             raise ValueError("resume: trellis replay needs the codebook object")
         m, n = out_features, in_features
         dev = codebook.device
         packed = arts["trellis_packed"].to(dev)
+        # Each stage's rate is its packed width (16*K int16 columns), so a shard decodes at
+        # its own rate: under a mixed-bpw map the run's codebook was built for another one.
+        # At the run's own rate trellis_stage_codebooks returns the run's own stage objects.
+        bpw = packed.shape[1] // 16
+        if "trellis_packed2" in arts:
+            bpw += arts["trellis_packed2"].shape[1] // 16
+        cbs = trellis_stage_codebooks(codebook, bpw)
         if "trellis_packed2" in arts:
             # Stacked RVQ (5-8 bpw): stage 1 K=4 plus a residual stage, summed with the
             # cumulative inverse residual scale — the same composition
-            # _forward_trellis uses. The driver hangs the stage list off the primary
-            # codebook, exactly as quantize_layer_trellis_rht resolves it.
-            cbs = list(getattr(codebook, "rvq_stages", None) or [codebook])
+            # _forward_trellis uses.
             if len(cbs) < 2:
                 raise ValueError(
-                    "resume: shard has trellis_packed2 but the codebook carries no "
-                    "second RVQ stage — codebook and checkpoint disagree on bpw.")
+                    f"resume: shard has trellis_packed2 but its widths give {bpw} bpw, a "
+                    f"single-stage rate — the shard is inconsistent.")
             W_rht = decode_layer_nstage(
                 [cbs[0], cbs[1]],
                 [packed, arts["trellis_packed2"].to(dev)],
                 [1.0, float(arts["inv_resid_scale2"])],
                 m, n, cbs[0].has_kernel)
         else:
-            W_rht = decode_layer(codebook, packed, m, n, codebook.has_kernel)
+            W_rht = decode_layer(cbs[0], packed, m, n, cbs[0].has_kernel)
         W_rht = W_rht * arts["Wscale"].to(dev).float()
         # Same RHT geometry the quantizer built; the stored signs replace the generated
         # ones so the transform is this layer's, not a fresh random draw.

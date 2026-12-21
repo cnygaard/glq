@@ -151,8 +151,15 @@ def resolve_mtp_bpw(flag, model_bpw) -> int:
     decoder, but the head is one layer on one rung, and trellis takes uniform integer bpw only
     (2-4 native, 5-8 stacked RVQ). Down also errs toward the smaller draft, which is the safe
     direction on the card that motivated this work.
+
+    A per-layer map has no single rate to inherit, so it needs the flag.
     """
-    return int(flag) if flag else int(model_bpw)
+    if flag:
+        return int(flag)
+    if isinstance(model_bpw, dict):
+        raise ValueError("a per-layer bpw map has no single rate for the MTP draft head; "
+                         "pass --mtp-bpw N")
+    return int(model_bpw)
 
 
 #: Trellis stores 16x16 tiles and the decoder reads output rows in groups of 32, so a matrix
@@ -367,7 +374,7 @@ def _offloadable_bytes(state_dict: dict, mtp_is_loaded: bool = False,
     return ple, expert, nontext
 
 
-def _map_rate(bpw_map: dict, virtual_prefix: str, stored_prefixes) -> int:
+def _map_rate(bpw_map: dict, virtual_prefix: str, stored_prefixes, missing=2) -> int:
     """A sublayer's rate from a per-linear ``bpw_map``.
 
     A map is keyed by the STORED names, config.json's ``layer_bpw`` keys. A routed expert's
@@ -375,15 +382,107 @@ def _map_rate(bpw_map: dict, virtual_prefix: str, stored_prefixes) -> int:
     and stored as two (``gate_proj``/``up_proj``, ``w1``/``w3``); some checkpoints store the
     down projection under another leaf too (``w2``). So each stored name is looked up, then
     the virtual name (sensitivity.allocate_bpw keys its output that way), then ``default``,
-    then 2, and every stored name of the one matrix must come out at the same rate."""
-    fallback = bpw_map.get(virtual_prefix, bpw_map.get('default', 2))
+    then ``missing`` (2), and every stored name of the one matrix must come out at the same
+    rate. ``missing=None`` refuses a sublayer the map does not cover instead."""
+    fallback = bpw_map.get(virtual_prefix, bpw_map.get('default', missing))
     rates = {p: bpw_map.get(p, fallback) for p in stored_prefixes}
+    if None in rates.values():
+        raise ValueError(
+            f"the bpw map has no rate for {sorted(p for p, r in rates.items() if r is None)} "
+            f"(nor for {virtual_prefix}, nor a 'default')")
     if len(set(rates.values())) > 1:
         raise ValueError(
             f"{virtual_prefix} is quantized as one matrix, stored as {sorted(rates)}, but the "
             f"bpw map gives them different rates {rates}; a jointly quantized gate/up takes "
             f"one rate")
     return next(iter(rates.values()))
+
+
+#: Sibling linears the vLLM plugin merges into one layer (``glq_vllm.config._MERGE_MAP``; a
+#: test pins the two together). A merged trellis layer has one K, so a map gives them one rate.
+_TRELLIS_TIED_LEAVES = (frozenset({"q_proj", "k_proj", "v_proj"}),
+                        frozenset({"gate_proj", "up_proj"}),
+                        frozenset({"in_proj_qkv", "in_proj_z"}),
+                        frozenset({"key_proj", "value_proj"}),
+                        frozenset({"w1", "w3"}))
+
+_ROUTED_EXPERT_KEY = re.compile(r"^(?P<root>.+\.experts)\.(?P<e>\d+)\.(?P<leaf>[^.]+)$")
+_EXPERT_GATE_UP_LEAVES = frozenset({"gate_proj", "up_proj", "w1", "w3"})
+
+
+def _show(keys, n=6):
+    keys = sorted(keys)
+    return ", ".join(keys[:n]) + (f" (+{len(keys) - n} more)" if len(keys) > n else "")
+
+
+def validate_trellis_bpw_map(bpw_map: dict) -> dict:
+    """A per-linear trellis map, checked before any model is loaded; returns it with int rates.
+
+    * Every rate is an integer 2-8: 2-4 is one native stage, 5-8 a K=4 primary plus a K=bpw-4
+      residual (``trellis_rvq_recipe``). A fractional rate has no recipe.
+    * Linears the vLLM plugin merges (`_TRELLIS_TIED_LEAVES`) take one rate: the merged layer
+      has one K.
+    * All routed experts of one projection in a layer take one rate (gate and up count as one
+      projection): the fused MoE op takes one K per projection.
+
+    Errors name the offending keys. Completeness against the model is checked per sublayer as
+    the run reaches it (`_map_rate` with ``missing=None``).
+    """
+    def ok(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        if isinstance(v, float) and not v.is_integer():
+            return False
+        return 2 <= v <= 8
+
+    bad = {k: v for k, v in bpw_map.items() if not ok(v)}
+    if bad:
+        raise ValueError(
+            "a trellis bpw map takes integer rates 2-8 (2-4 native, 5-8 stacked as "
+            f"4+(bpw-4)); got {_show(f'{k}={v!r}' for k, v in bad.items())}. A fractional map "
+            "needs --codebook e8_shell (or e8p).")
+    out = {k: int(v) for k, v in bpw_map.items()}
+
+    tied = {}
+    experts = {}
+    for k, v in out.items():
+        parent, _, leaf = k.rpartition(".")
+        for group in _TRELLIS_TIED_LEAVES:
+            if leaf in group:
+                tied.setdefault((parent, group), {})[k] = v
+        m = _ROUTED_EXPERT_KEY.match(k)
+        if m:
+            proj = "gate/up" if m["leaf"] in _EXPERT_GATE_UP_LEAVES else m["leaf"]
+            experts.setdefault((m["root"], proj), {})[k] = v
+    split = [rates for rates in tied.values() if len(set(rates.values())) > 1]
+    if split:
+        raise ValueError(
+            "linears vLLM merges into one layer take one trellis rate (a merged layer has one "
+            "K); the map splits " + "; ".join(
+                _show(f"{k}={v}" for k, v in rates.items()) for rates in split[:4]))
+    split = {key: rates for key, rates in experts.items() if len(set(rates.values())) > 1}
+    if split:
+        lines = []
+        for (root, proj), rates in list(split.items())[:4]:
+            by_rate = {}
+            for k, v in rates.items():
+                by_rate.setdefault(v, []).append(int(_ROUTED_EXPERT_KEY.match(k)["e"]))
+            lines.append(f"{root}.*.{proj}: " + ", ".join(
+                f"{v} bpw on experts {sorted(es)[:8]}" for v, es in sorted(by_rate.items())))
+        raise ValueError(
+            "all routed experts of one projection in a layer take one trellis rate (the fused "
+            "MoE op has one K per projection); the map splits " + "; ".join(lines))
+    return out
+
+
+def _trellis_artifact_bpw(arts: dict):
+    """The rate a trellis artifact was encoded at, read off its packing (16*K int16 columns per
+    stage: ``trellis_packed`` plus the residual's ``trellis_packed2``); None if not trellis."""
+    p1 = arts.get('trellis_packed')
+    if p1 is None:
+        return None
+    p2 = arts.get('trellis_packed2')
+    return int(p1.shape[1]) // 16 + (int(p2.shape[1]) // 16 if p2 is not None else 0)
 
 
 def _artifact_padded_weights(arts: dict) -> int:
@@ -1182,11 +1281,14 @@ def _fmt_secs(sec: float) -> str:
     return f"{h}h{m:02d}m{s:02d}s" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
 
 
-def _prewarm_expert_graphs(linears, expert_names, codebook, device):
+def _prewarm_expert_graphs(linears, expert_names, codebook, device, stages_of=None):
     """Capture one trellis CUDA graph per distinct expert shape, single-threaded.
 
     Must run before the ThreadPoolExecutor is constructed, not merely before the first
     submit: capture is process-global, and any worker kernel in flight invalidates it.
+
+    ``stages_of(name)`` (a mixed-bpw map) gives an expert's own stage codebooks; each stage
+    is then prewarmed alone, once per tile count it is used at.
     """
     from glq import trellis as _tr
     prewarm = getattr(_tr, "prewarm_codebook", None)
@@ -1206,7 +1308,16 @@ def _prewarm_expert_graphs(linears, expert_names, codebook, device):
             continue
         rows = int(mod.weight.data.shape[0])
         b_tiles = rows // TD
-        if b_tiles <= 0 or b_tiles in seen:
+        if b_tiles <= 0:
+            continue
+        if stages_of is not None:
+            for stage in stages_of(name):
+                inner = getattr(stage, "cb", stage)     # this stage alone, not its siblings
+                if (id(inner), b_tiles) not in seen:
+                    seen.add((id(inner), b_tiles))
+                    prewarm(inner, TD * TD, b_tiles, device=device)
+            continue
+        if b_tiles in seen:
             continue
         seen.add(b_tiles)
         prewarm(codebook, TD * TD, b_tiles, device=device)
@@ -1348,7 +1459,10 @@ def _free_trellis_graphs(codebooks):
     """Release the Viterbi CUDA-graph pools held by these codebooks and all their RVQ stages."""
     seen = set()
     for top in codebooks:
-        for stage in getattr(top, 'rvq_stages', None) or [top]:
+        # plus the stages a mixed-bpw map built for other rates (trellis_stage_codebooks)
+        stages = list(getattr(top, 'rvq_stages', None) or [top]) + \
+            list(getattr(top, '_stage_cache', {}).values())
+        for stage in stages:
             for obj in (stage, getattr(stage, 'cb', None)):
                 free = getattr(obj, 'free_viterbi_graphs', None)
                 if free is not None and id(obj) not in seen:
@@ -2413,9 +2527,13 @@ def _build_forward_kwargs(profile, h, rotary_emb, layer_idx=None, cfg=None,
 # ---- per-layer quantization ----
 
 def quantize_layer_e8_shell_rht(W, H, codebook, bpw=2, tune_iters=0,
-                                apply_left=True, block_diagonal=True):
+                                apply_left=True, block_diagonal=True, trellis_stages=None):
     """
     Quantize a single linear layer with E8 Shell + RHT + LDLQ.
+
+    A trellis codebook encodes at its own stages (``codebook.rvq_stages``) and ignores
+    ``bpw``; a mixed-bpw map passes the sublayer's stages explicitly as ``trellis_stages``
+    (`glq.trellis.trellis_stage_codebooks`).
 
     When ``apply_left=False`` the row-direction RHT is skipped (SU=1, no
     left FHT). Used by the embedding-quant path so each row stays
@@ -2438,7 +2556,10 @@ def quantize_layer_e8_shell_rht(W, H, codebook, bpw=2, tune_iters=0,
         # Hessian (quantize_layer_trellis_rht damps internally, like the validated scratch).
         import math as _math
         from .trellis import quantize_layer_trellis_rht as _qtr
-        W_hat, artifacts = _qtr(W, H, codebook, block_diagonal=block_diagonal)
+        stages = list(trellis_stages) if trellis_stages is not None else \
+            (getattr(codebook, "rvq_stages", None) or [codebook])
+        W_hat, artifacts = _qtr(W, H, trellis_stages if trellis_stages is not None else codebook,
+                                block_diagonal=block_diagonal)
         d = W.float().to(W_hat.device) - W_hat.float()
         mse = d.pow(2).mean().item()
         sig = W.float().pow(2).mean().item()
@@ -2448,7 +2569,7 @@ def quantize_layer_e8_shell_rht(W, H, codebook, bpw=2, tune_iters=0,
         proxy = ((d @ H.float().to(d.device)) * d).sum().item() / W.shape[0]
         # bpw is the SUM over RVQ stages (5-8 bpw = K4 primary + K(bpw-4) residual), not
         # the primary's K — reporting codebook.K would advertise every stacked rate as 4.
-        _stage_bpw = sum(c.K for c in getattr(codebook, "rvq_stages", None) or [codebook])
+        _stage_bpw = sum(c.K for c in stages)
         return W_hat, artifacts, {"sqnr": sqnr, "bpw": _stage_bpw,
                                   "Wscale": float(artifacts["Wscale"]), "proxy_loss": proxy}
     dev = codebook.device
@@ -4382,27 +4503,29 @@ def quantize(
         print(f"GLQ Quantization: {model_name} -> {output_dir}")
         print(f"  bpw={bpw}, tune_iters={tune_iters}, nsamples={nsamples}")
 
-    # The trellis carries its rate in the codebook object (``TrellisCodebook.K``),
-    # and the trellis branch of ``quantize_layer_e8_shell_rht`` encodes every layer
-    # at that single K — it ignores the per-layer ``sub_bpw`` the mixed-precision
-    # driver hands it. ``layer_bpw`` in config.json, however, is written from the
-    # *map*. The checkpoint would therefore advertise per-layer rates its packing
-    # does not have, and vLLM (which sizes ``trellis_packed`` at ``16*layer_bpw[p]``)
-    # would mismatch on load and strand ``param.data`` on CPU. Refuse instead.
-    #
-    # Per-layer K is architecturally cheap — the rate is self-describing from the
-    # packed shape (cols == 16*K) and the tlut is K-independent, so layers of
-    # different K can share one codebook's tlut. It needs the allocator to emit
-    # integer K and the layer dispatch to thread ``sub_bpw`` through. Until then,
-    # a refusal beats a checkpoint that decodes to garbage.
+    # The trellis carries its rate in its codebook objects (``TrellisCodebook.K`` per stage).
+    # A uniform run builds them once; a per-layer map hands each sublayer the stages of its
+    # own rate (`trellis_stage_codebooks`), so the packing (16*K columns per stage) is the
+    # map's rate and config.json's ``layer_bpw`` is read back off it. Trellis has no
+    # allocator, so a fractional or ranged target is refused; a map is checked here, before
+    # any model is loaded.
     if codebook_type == "trellis":
         _reject_mixed_trellis(codebook_type=codebook_type, mixed_precision=mixed_precision,
                               bpw=bpw, bpw_map=bpw_map, has_range=has_range)
+        if bpw_map is not None:
+            from .trellis_recipe import trellis_rvq_recipe as _recipe
+            bpw = bpw_map = validate_trellis_bpw_map(bpw_map)
+            if (default_trellis_variant() != "3inst"
+                    and len({tuple(_recipe(v)) for v in bpw_map.values()}) > 1):
+                raise ValueError(
+                    f"a mixed trellis map needs the 3inst variant (GLQ_TRELLIS_VARIANT is "
+                    f"{default_trellis_variant()!r}): its codebooks are a function of K alone, "
+                    "while each HYB codebook fits its own tlut")
         # 2-4 is a single native-rate trellis; 5-8 stacks a K=4 primary with a
         # K=(bpw-4) residual (``trellis_rvq_recipe``). Every stage stays at R<=4 because
         # the CUDA kernel packs each decode chunk into a uint32 of width 8*R, so a native
         # K>=5 has no kernel at all. Beyond 8 there is no recipe.
-        if not 2 <= bpw <= 8:
+        elif not 2 <= bpw <= 8:
             raise ValueError(
                 f"trellis codebook supports bpw 2-8, got {bpw} (2-4 native, 5-8 RVQ "
                 "stacked as 4+(bpw-4))."
@@ -4572,17 +4695,22 @@ def quantize(
     elif codebook_type == "trellis":
         from .trellis import TrellisCodebook, trellis_rvq_recipe  # QTIP TCQ — dim-256 trellis
         _variant = default_trellis_variant()
-        # The mixed-precision guard above pins bpw to a uniform int here. 2-4 is one
+        # The guard above leaves a uniform int or a validated map of ints here. 2-4 is one
         # native-rate codebook (the shipped, byte-identical path); 5-8 stacks [K=4, K=bpw-4].
         # The residual stage rides on the PRIMARY codebook as `.rvq_stages` rather than
         # replacing `codebook` with a list, so every `is_trellis` / `codebook.K` duck-type
-        # in this driver keeps working untouched.
+        # in this driver keeps working untouched. A map's run is built for its highest
+        # rate; each sublayer then takes its own rate's stages from `trellis_stage_codebooks`
+        # (3inst codebooks are a function of K alone, so which rate the run holds is moot).
+        _run_rate = max(bpw_map.values()) if bpw_map is not None else int(bpw)
         _cbs = [TrellisCodebook(variant=_variant, K=_k, device=device)
-                for _k in trellis_rvq_recipe(int(bpw))]
+                for _k in trellis_rvq_recipe(_run_rate)]
         codebook = _cbs[0]
         codebook.rvq_stages = _cbs
     else:
         codebook = E8ShellCodebook(device=device, target_size=codebook_size)
+    # a per-layer trellis map: each sublayer is encoded at its own rate's stages
+    trellis_map = codebook_type == "trellis" and bpw_map is not None
     # One codebook per expert device: each card needs its own Viterbi graphs and lock, and
     # the main device keeps the original.
     expert_codebooks = {}
@@ -5258,11 +5386,21 @@ def quantize(
                 """A sublayer's target bpw: from the map through its stored names (a joint
                 expert gate/up is stored as two), 2 on a profiling pass, else the uniform rate."""
                 if bpw_map is not None:
+                    # a trellis map must cover every sublayer: its rate is its packing
                     return _map_rate(bpw_map, f"{sd_prefix}.{layer_idx}.{name}",
-                                     _stored_names(name))
+                                     _stored_names(name),
+                                     missing=None if trellis_map else 2)
                 if mixed_precision:
                     return 2
                 return bpw
+
+            def _stages_of(name, cb):
+                """The trellis stage codebooks for ``name`` under a map, else None (the
+                run's own stages)."""
+                if not trellis_map:
+                    return None
+                from .trellis import trellis_stage_codebooks
+                return trellis_stage_codebooks(cb, _sub_bpw(name))
 
             def _quantize_one(name, dev=device):
                 """Quantize a single sublayer on ``dev``. Returns (name, W_hat, artifacts,
@@ -5271,10 +5409,11 @@ def quantize(
                 mod = linears[name]
                 W = mod.weight.data
                 sub_bpw = _sub_bpw(name)
+                cb = expert_codebooks.get(dev, codebook)
                 H_gpu = hessians[name].to(dev)
                 W_hat, artifacts, metrics = quantize_layer_e8_shell_rht(
-                    W, H_gpu, expert_codebooks.get(dev, codebook), bpw=sub_bpw,
-                    tune_iters=tune_iters)
+                    W, H_gpu, cb, bpw=sub_bpw, tune_iters=tune_iters,
+                    trellis_stages=_stages_of(name, cb))
                 del H_gpu
                 artifacts_cpu = {k: v.cpu() for k, v in artifacts.items()}
                 return name, W_hat, artifacts_cpu, metrics
@@ -5375,10 +5514,14 @@ def quantize(
                     # the first expert of a 1024-expert layer — and with two cards, either
                     # card's workers can. Experts in a group share a shape, so one capture
                     # per device serves all of them and the pool then only replays, which IS
-                    # safe concurrently.
+                    # safe concurrently. Under a map, every stage each expert's rate uses is
+                    # built (and cached) here too, so no worker builds or captures one.
                     for _d in expert_devices:
-                        _prewarm_expert_graphs(linears, expert_names,
-                                               expert_codebooks.get(_d, codebook), _d)
+                        _xcb = expert_codebooks.get(_d, codebook)
+                        _prewarm_expert_graphs(
+                            linears, expert_names, _xcb, _d,
+                            stages_of=((lambda n, _cb=_xcb: _stages_of(n, _cb))
+                                       if trellis_map else None))
                     progress = _ExpertProgress(len(expert_names))
 
                     # Collected in arrival order; _collect_result is keyed by name, so the
@@ -5771,6 +5914,14 @@ def quantize(
     for p in all_artifacts.keys():
         if p in mtp_layer_bpw:
             layer_bpw_out[p] = int(mtp_layer_bpw[p])
+        elif (trellis_map and p != PLE_PREFIX and p not in _table_bpw
+              and _trellis_artifact_bpw(all_artifacts[p]) is not None):
+            # A trellis artifact's rate IS its packing; write that, and refuse a packing the
+            # map disagrees with rather than advertise a rate the buffers do not have.
+            layer_bpw_out[p] = _trellis_artifact_bpw(all_artifacts[p])
+            if p in bpw_map and bpw_map[p] != layer_bpw_out[p]:
+                raise RuntimeError(
+                    f"{p} is packed at {layer_bpw_out[p]} bpw but the map gives {bpw_map[p]}")
         elif bpw_map is not None and p in bpw_map:
             layer_bpw_out[p] = int(bpw_map[p])
         elif PLE_PREFIX is not None and p == PLE_PREFIX:
@@ -5779,6 +5930,12 @@ def quantize(
             layer_bpw_out[p] = _table_bpw[p]
         else:
             layer_bpw_out[p] = int(bpw)
+    if trellis_map:
+        # The parameter-weighted mean of the rates actually packed. A trellis linear's own
+        # rate is in layer_bpw, which serving reads per layer.
+        _n = {p: _artifact_padded_weights(all_artifacts[p]) for p in all_artifacts}
+        effective_bpw = (round(sum(layer_bpw_out[p] * _n[p] for p in _n) / sum(_n.values()), 2)
+                         if sum(_n.values()) else effective_bpw)
     # Record the RHT layout so the runtime sizes the weight buffers correctly.
     # e8p quantizes block-diagonally by default; GLQ_E8P_POW2 forces the legacy
     # full power-of-two Hadamard (one block spanning the pow2-padded dim). Shell
@@ -5967,21 +6124,20 @@ def default_trellis_variant() -> str:
 
 
 def _reject_mixed_trellis(*, codebook_type, mixed_precision, bpw, bpw_map, has_range):
-    """Trellis cannot do mixed precision; say so, and say what can.
+    """Trellis takes a uniform integer rate or an explicit per-layer map of integer rates; it
+    has no allocator for a fractional or ranged target. Say so, and say what does.
 
     This matters more now that trellis is the default: `--bpw 3.5` used to work without any
     flag, so the refusal has to name the codebook that still supports it or it reads as a
     lost feature.
     """
-    if codebook_type != "trellis" or not mixed_precision:
-        return
+    if codebook_type != "trellis" or not mixed_precision or isinstance(bpw, dict):
+        return     # a per-layer map of integer rates: validate_trellis_bpw_map checks it
     raise ValueError(
-        "--codebook trellis requires a uniform integer bpw (2-8); got "
-        f"{'bpw_map' if bpw_map is not None else repr(bpw)}"
-        f"{' with min/max range' if has_range else ''}. Mixed-bpw trellis is "
-        "not implemented: every layer would be encoded at a single K while "
-        "config.json advertised the per-layer map, which fails to load. "
-        "Use --codebook e8_shell (or e8p) for fractional and per-layer mixed bit-rates."
+        "--codebook trellis requires a uniform integer bpw (2-8) or a per-layer map of "
+        f"integer rates (--bpw-map); got {bpw!r}{' with min/max range' if has_range else ''}. "
+        "A fractional or ranged target needs the sensitivity allocator, which only the "
+        "lattice codebooks have: use --codebook e8_shell (or e8p), or write the map yourself."
     )
 
 

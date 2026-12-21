@@ -36,19 +36,24 @@ def _tiles(m: int, n: int) -> int:
 
 
 def trellis_moe_shapes(num_experts: int, hidden_size: int, inter: int,
-                       w13_out: int, bpw: int) -> dict[str, tuple[int, ...]]:
+                       w13_out: int, bpw: int,
+                       w2_bpw: int | None = None) -> dict[str, tuple[int, ...]]:
     """Shapes for every per-expert trellis buffer of one MoE layer.
 
-    ``w13`` is [gate; up] stacked (or just up when not gated); ``w2`` is down_proj.
+    ``w13`` is [gate; up] stacked (or just up when not gated) at ``bpw``; ``w2`` is down_proj
+    at ``w2_bpw`` (a mixed-bpw map gives the two projections their own rates; None = ``bpw``).
     Stage 2 exists only for bpw >= 5; below that a ``(E, 1, 1)`` sentinel is registered
     rather than nothing, because both the loader and the decode gate on ``numel()`` and a
     missing attribute would be an AttributeError deep inside apply().
     """
     from glq.trellis_recipe import trellis_rvq_recipe
 
-    rates = trellis_rvq_recipe(int(bpw))          # [K] or [4, bpw-4]
-    k1 = rates[0]
-    k2 = rates[1] if len(rates) > 1 else None
+    def stages(b):                                # [K] or [4, bpw-4]
+        r = trellis_rvq_recipe(int(b))
+        return r[0], (r[1] if len(r) > 1 else None)
+
+    k1, k2 = stages(bpw)
+    w2_k1, w2_k2 = stages(bpw if w2_bpw is None else w2_bpw)
 
     # vLLM's loader splits w13 by halving axis 0 (see _glq_weight_loader). In the
     # row-block-major packed layout that is a 16-row-block boundary, and kernel_tile_flip
@@ -69,9 +74,9 @@ def trellis_moe_shapes(num_experts: int, hidden_size: int, inter: int,
     t13, t2 = _tiles(w13_out, hidden_size), _tiles(hidden_size, inter)
     out: dict[str, tuple[int, ...]] = {
         "w13_trellis_packed": (num_experts, t13, TD * k1),
-        "w2_trellis_packed": (num_experts, t2, TD * k1),
+        "w2_trellis_packed": (num_experts, t2, TD * w2_k1),
         "w13_trellis_packed2": ((num_experts, t13, TD * k2) if k2 else (num_experts, 1, 1)),
-        "w2_trellis_packed2": ((num_experts, t2, TD * k2) if k2 else (num_experts, 1, 1)),
+        "w2_trellis_packed2": ((num_experts, t2, TD * w2_k2) if w2_k2 else (num_experts, 1, 1)),
         # SU is per output row; SV is per input column and shared across experts (one RHT
         # seed for the whole layer, exactly as the quantizer produces).
         "w13_SU": (num_experts, w13_out),
@@ -98,7 +103,7 @@ def _itemsize(key: str) -> int:
 
 
 def arena_shapes(n_slots: int, *, hidden_size: int, inter: int, w13_out: int,
-                 bpw: int) -> dict[str, tuple[int, ...]]:
+                 bpw: int, w2_bpw: int | None = None) -> dict[str, tuple[int, ...]]:
     """Shapes for a VRAM expert arena holding ``n_slots`` experts of one MoE layer.
 
     Every per-expert buffer, with the slot count replacing the expert count and the trailing
@@ -111,12 +116,13 @@ def arena_shapes(n_slots: int, *, hidden_size: int, inter: int, w13_out: int,
     they are not per-expert and must stay shared. (The *checkpoint* stores a copy per expert,
     which is a different thing — see `tests/models/`.)
     """
-    full = trellis_moe_shapes(1, hidden_size, inter, w13_out, bpw)
+    full = trellis_moe_shapes(1, hidden_size, inter, w13_out, bpw, w2_bpw)
     return {k: (int(n_slots),) + v[1:] for k, v in full.items() if len(v) > 1 or
             k.endswith(("Wscale", "inv_resid_scale2"))}
 
 
-def bytes_per_slot(*, hidden_size: int, inter: int, w13_out: int, bpw: int) -> int:
+def bytes_per_slot(*, hidden_size: int, inter: int, w13_out: int, bpw: int,
+                   w2_bpw: int | None = None) -> int:
     """Device bytes one arena slot occupies — every per-expert buffer summed.
 
     Derived from the registered shapes rather than measured once and hard-coded: the
@@ -125,7 +131,7 @@ def bytes_per_slot(*, hidden_size: int, inter: int, w13_out: int, bpw: int) -> i
     """
     total = 0
     for key, shape in arena_shapes(1, hidden_size=hidden_size, inter=inter,
-                                   w13_out=w13_out, bpw=bpw).items():
+                                   w13_out=w13_out, bpw=bpw, w2_bpw=w2_bpw).items():
         n = 1
         for d in shape[1:]:
             n *= d
@@ -135,7 +141,8 @@ def bytes_per_slot(*, hidden_size: int, inter: int, w13_out: int, bpw: int) -> i
 
 def slots_for_budget(budget_bytes: int, *, n_layers: int, hidden_size: int, inter: int,
                      w13_out: int, bpw: int, n_experts: int | None = None,
-                     max_tokens: int | None = None, top_k: int | None = None) -> int:
+                     max_tokens: int | None = None, top_k: int | None = None,
+                     w2_bpw: int | None = None) -> int:
     """Slots **per layer** that ``budget_bytes`` of VRAM affords across ``n_layers``.
 
     Per-layer rather than one shared pool: S0 measured the two as a tie on real routing
@@ -148,7 +155,8 @@ def slots_for_budget(budget_bytes: int, *, n_layers: int, hidden_size: int, inte
     """
     if n_layers <= 0:
         raise ValueError(f"n_layers must be positive, got {n_layers}")
-    per = bytes_per_slot(hidden_size=hidden_size, inter=inter, w13_out=w13_out, bpw=bpw)
+    per = bytes_per_slot(hidden_size=hidden_size, inter=inter, w13_out=w13_out, bpw=bpw,
+                         w2_bpw=w2_bpw)
     slots = int(budget_bytes) // (per * int(n_layers))
     if n_experts is not None:
         # Past full residency the extra slots can never be filled; capping keeps the arena

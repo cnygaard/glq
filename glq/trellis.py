@@ -934,6 +934,40 @@ def replicate_trellis_codebook(codebook, device):
     return copies[0]
 
 
+_STAGE_CACHE_LOCK = threading.Lock()
+
+
+def trellis_stage_codebooks(codebook, bpw):
+    """The stage codebooks for one sublayer at ``bpw`` (`trellis_rvq_recipe`), in a run whose
+    codebook was built for another rate (a mixed-bpw map).
+
+    The run's own stages (``codebook.rvq_stages``) are reused where the K matches, so the run's
+    own rate returns exactly its own objects. Any other K is built once on the codebook's device
+    and cached on the primary. A 3inst codebook is a pure function of K, so a stage built here
+    encodes exactly as a uniform run's would; HYB fits its tlut by k-means per codebook, so a
+    rate it was not built for is refused.
+    """
+    own = list(getattr(codebook, "rvq_stages", None) or [codebook])
+    want = trellis_rvq_recipe(bpw)
+    if [s.K for s in own] == want:
+        return own
+    if codebook.variant != "3inst":
+        raise ValueError(
+            f"mixed trellis rates need the 3inst variant: this {codebook.variant} codebook was "
+            f"built for {[s.K for s in own]} and cannot encode {int(bpw)} bpw ({want}) without "
+            f"fitting a second tlut")
+    with _STAGE_CACHE_LOCK:
+        cache = codebook.__dict__.setdefault("_stage_cache", {})
+        out = []
+        for k in want:
+            s = next((c for c in own if c.K == k), None) or cache.get(k)
+            if s is None:
+                s = cache[k] = TrellisCodebook(variant=codebook.variant, K=k,
+                                               device=codebook.device)
+            out.append(s)
+    return out
+
+
 def _check_replica(src, dst):
     """Raise unless ``dst`` encodes exactly as ``src``: equal buffers, scale and layout."""
     a, b = src.cb.state_dict(), dst.cb.state_dict()

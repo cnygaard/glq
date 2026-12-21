@@ -698,24 +698,20 @@ class TestE8PNStageRecipe:
         assert sqnr[6] <= sqnr[7] <= sqnr[8] + 1e-6
 
 
-# ---- trellis: uniform integer bpw only (mixed-bpw is silently wrong, so refuse it) ----
+# ---- trellis: a uniform integer bpw or a per-layer map of integer rates; no allocator ----
 
 class TestTrellisMixedBpwGuard:
-    """The trellis codebook carries its rate in the codebook object (``K``), and
-    ``quantize_layer_e8_shell_rht``'s trellis branch ignores the per-layer
-    ``bpw=sub_bpw`` it is handed — every layer is encoded at ``codebook.K``.
-    But ``layer_bpw`` in config.json is written from the *map*. So a mixed-bpw
-    trellis run produces a checkpoint whose config claims per-layer 2/3/4 that
-    the packing does not have; vLLM then sizes ``trellis_packed`` at
-    ``16*layer_bpw[p]``, mismatches, and strands ``param.data`` on CPU.
+    """The trellis codebook carries its rate in the codebook object (``K``). A uniform run
+    builds it once; a per-layer map (`--bpw-map`, integer rates) hands each sublayer its own
+    rate's stages (tests/test_trellis_mixed_map.py). Trellis has no sensitivity allocator,
+    so a fractional or ranged target is still refused up front, naming e8_shell."""
 
-    Until per-layer K is threaded through, ``quantize()`` must refuse rather
-    than emit a checkpoint that decodes to garbage."""
-
-    def test_dict_bpw_rejected(self, tmp_path):
-        with pytest.raises(ValueError, match="uniform integer bpw"):
+    def test_a_map_of_integer_rates_gets_past_the_guard(self, tmp_path):
+        with pytest.raises(Exception) as exc:  # noqa: PT011 — fails later, on the model load
             quantize(model_name="x/y", output_dir=str(tmp_path),
                      bpw={"model.layers.0.self_attn.q_proj": 3}, codebook_type="trellis")
+        assert "uniform integer bpw" not in str(exc.value)
+        assert "trellis codebook supports" not in str(exc.value)
 
     def test_fractional_bpw_rejected(self, tmp_path):
         with pytest.raises(ValueError, match="uniform integer bpw"):
