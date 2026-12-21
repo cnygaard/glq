@@ -632,9 +632,20 @@ def checkpoint_moe_facts(repo_id: str) -> tuple[int, int, int]:
         w13_out = inter if act == "relu2" else 2 * inter
         if not (layers and inter and width):
             return 0, 0, 0
-        from glq_vllm.moe_shapes import bytes_per_slot
-        slot = bytes_per_slot(hidden_size=width, inter=inter, w13_out=w13_out,
-                              bpw=int(quant.get("bpw") or 0))
+        from glq_vllm.moe_shapes import (bytes_per_slot, container_rates,
+                                         moe_projection_rates)
+        dims = dict(hidden_size=width, inter=inter, w13_out=w13_out)
+        bpw = int(quant.get("bpw") or 0)
+        # A mixed trellis map's top-level bpw is the parameter-weighted mean, which prices no
+        # real layer. Each layer's slot is priced at its own w13/w2 rates and the largest is
+        # taken: every layer must fit a verify step, and the arena splits its budget evenly.
+        slot = 0
+        for c, entries in container_rates(quant.get("layer_bpw") or {}).items():
+            b13, b2 = moe_projection_rates(entries, where=f"GLQ MoE {c}")
+            if b13 is not None or b2 is not None:
+                slot = max(slot, bytes_per_slot(bpw=b13 or bpw, w2_bpw=b2 or bpw, **dims))
+        if not slot:
+            slot = bytes_per_slot(bpw=bpw, **dims)
         return top_k, layers, int(slot)
     except Exception:                                       # noqa: BLE001 - offline, 404, …
         return 0, 0, 0

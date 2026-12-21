@@ -260,3 +260,39 @@ def test_the_floor_travels_in_its_own_env_var():
     # ...and absent, it defaults to today's floor of 1.
     del env[MIN_TOKENS_ENV]
     assert arena_decision_from_env(env, offloaded_bytes=40 * 1024**3, **LAYER).enabled
+
+
+# ---------------------------------------------------------------------------
+# Mixed-bpw trellis: w13 and w2 of a layer at their own rates
+# ---------------------------------------------------------------------------
+
+def test_a_mixed_layer_is_priced_at_its_own_w13_and_w2_rates():
+    """A 5/3 layer: a slot holds a 5 bpw w13 (two stages) and a 3 bpw w2."""
+    from glq_vllm.moe_shapes import bytes_per_slot, slots_for_budget
+    dims = dict(hidden_size=2560, inter=640, w13_out=1280)
+    lay = dict(n_layers=48, n_experts=512, top_k=10, **dims)
+    d = arena_decision(budget="10", offloaded_bytes=40 * 1024**3, bpw=5, w2_bpw=3, **lay)
+    per = bytes_per_slot(bpw=5, w2_bpw=3, **dims)
+    assert per not in (bytes_per_slot(bpw=5, **dims), bytes_per_slot(bpw=3, **dims))
+    assert d.enabled and d.bytes_per_slot == per
+    assert d.slots == slots_for_budget(10 * 1024**3, n_layers=48, n_experts=512, bpw=5,
+                                       w2_bpw=3, **dims)
+    assert f"{per / 1024**2:.3f} MiB/slot" in d.reason
+
+
+def test_w2_bpw_none_prices_a_uniform_layer_as_before():
+    a = arena_decision(budget="10", offloaded_bytes=40 * 1024**3, **LAYER)
+    b = arena_decision(budget="10", offloaded_bytes=40 * 1024**3, w2_bpw=None, **LAYER)
+    c = arena_decision(budget="10", offloaded_bytes=40 * 1024**3, w2_bpw=3, **LAYER)
+    assert a == b == c and a.bytes_per_slot == 1_850_900
+
+
+def test_the_buffer_shapes_follow_the_decisions_rates():
+    from glq_vllm.expert_arena import arena_buffer_shapes
+    from glq_vllm.moe_shapes import arena_shapes
+    dims = dict(hidden_size=2560, inter=640, w13_out=1280)
+    d = arena_decision(budget="10", offloaded_bytes=40 * 1024**3, n_layers=48,
+                       n_experts=512, top_k=10, bpw=5, w2_bpw=3, **dims)
+    got = arena_buffer_shapes(d, bpw=5, w2_bpw=3, **dims)
+    assert got == arena_shapes(d.slots, bpw=5, w2_bpw=3, **dims)
+    assert got["w13_trellis_packed2"][-1] == 16 and got["w2_trellis_packed2"][1:] == (1, 1)

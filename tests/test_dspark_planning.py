@@ -579,6 +579,44 @@ def test_checkpoint_moe_facts_reads_a_glm5_config(tmp_path):
     assert checkpoint_moe_facts(str(tmp_path)) == (8, 42, 12_599_316)
 
 
+def _kolibri_like(tmp_path, layer_bpw, bpw):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "kolibri1", "hidden_size": 2560, "moe_intermediate_size": 512,
+        "num_experts_per_tok": 6, "num_hidden_layers": 3, "hidden_act": "silu",
+        "quantization_config": {"quant_method": "glq", "codebook": "trellis", "bpw": bpw,
+                                "layer_bpw": layer_bpw},
+    }))
+    return str(tmp_path)
+
+
+def _experts(layer, b13, b2, n=4):
+    c = f"model.layers.{layer}.mlp.experts"
+    return {f"{c}.{e}.{leaf}": b for e in range(n)
+            for leaf, b in (("gate_proj", b13), ("up_proj", b13), ("down_proj", b2))}
+
+
+def test_a_mixed_trellis_map_prices_the_largest_layer_slot(tmp_path):
+    """A mixed map's top-level bpw is a mean (4.62 here, int 4), which prices no real layer.
+    Every layer must fit a verify step and the arena splits its budget evenly by layer, so the
+    planner needs the largest slot: layer 1's 6/5 here."""
+    from glq.chat import checkpoint_moe_facts
+    from glq_vllm.moe_shapes import bytes_per_slot
+
+    lb = {"model.layers.0.self_attn.q_proj": 4,
+          **_experts(0, 5, 3), **_experts(1, 6, 5), **_experts(2, 4, 4)}
+    dims = dict(hidden_size=2560, inter=512, w13_out=1024)
+    want = bytes_per_slot(bpw=6, w2_bpw=5, **dims)
+    assert want > max(bytes_per_slot(bpw=5, w2_bpw=3, **dims), bytes_per_slot(bpw=4, **dims))
+    assert checkpoint_moe_facts(_kolibri_like(tmp_path, lb, 4.62)) == (6, 3, want)
+
+
+def test_a_uniform_layer_bpw_prices_the_slot_as_before(tmp_path):
+    from glq.chat import checkpoint_moe_facts
+
+    lb = {**_experts(0, 3, 3), **_experts(1, 3, 3), **_experts(2, 3, 3)}
+    assert checkpoint_moe_facts(_kolibri_like(tmp_path, lb, 3))[2] == _K_SLOT
+
+
 def test_checkpoint_moe_facts_without_a_trellis_moe_is_zeros(tmp_path):
     from glq.chat import checkpoint_moe_facts
 

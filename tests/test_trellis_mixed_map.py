@@ -325,3 +325,108 @@ def test_a_resumed_mixed_run_equals_a_straight_one(runs, tiny_src, tmp_path, cap
     for k in want:
         assert torch.equal(got[k], want[k]), k
     assert _qcfg(out)["layer_bpw"] == runs["map"]
+
+
+@pytest.mark.slow
+def test_vllm_loads_each_moe_layer_at_its_own_rates_in_place(runs, monkeypatch):
+    """The serving side of the mixed map: layer 1 at w13 5 / w2 3, layers 2-3 at 6/6.
+
+    Each MoE layer's buffers are created from the checkpoint's own quantization_config, every
+    stored expert tensor goes through the plugin's loader as vLLM feeds it, and nothing may be
+    re-allocated: vLLM's loader resizes a mis-sized stacked buffer on its first expert, so a
+    slot sized at the mean rate would load and serve the wrong layout without an error."""
+    pytest.importorskip("vllm.model_executor.layers.fused_moe", reason="no installed vllm")
+    import types
+    from glq_vllm.config import GLQvLLMConfig
+    from glq_vllm.fused_moe_method import GLQFusedMoEMethod
+
+    monkeypatch.delenv("GLQ_MOE_EXPERT_CACHE", raising=False)
+    d = runs["mixed"]
+    with open(os.path.join(d, "config.json")) as f:
+        cfg = json.load(f)
+    qcfg = GLQvLLMConfig.from_config(cfg["quantization_config"])
+    t = _tensors(d)
+    E = cfg["num_experts"]
+    shard = {"w1": ("w13", "w1"), "w3": ("w13", "w3"), "w2": ("w2", "w2")}
+    for li, (b13, b2) in ((1, (5, 3)), (2, (6, 6)), (3, (6, 6))):
+        prefix = f"model.layers.{li}.feed_forward.experts"
+        assert qcfg.moe_trellis_rates(prefix) == (b13, b2)
+        m = GLQFusedMoEMethod.__new__(GLQFusedMoEMethod)
+        m.codebook_type, m.quant_config, m.prefix = "trellis", qcfg, prefix
+        m.moe = types.SimpleNamespace(is_act_and_mul=True)
+        layer = torch.nn.Module()
+        m.create_weights(layer, E, cfg["hidden_size"], cfg["moe_intermediate_size"],
+                         torch.float16)
+        params = dict(layer.named_parameters())
+        before = {n: (p.data_ptr(), tuple(p.shape)) for n, p in params.items()}
+
+        stored = sorted(k for k in t if k.startswith(prefix + "."))
+        assert stored
+        for k in stored:
+            e, leaf, buf = k[len(prefix) + 1:].split(".", 2)
+            pfx, sid = shard[leaf]
+            p = params.get(f"{pfx}_{buf}")
+            assert p is not None, f"{k} has no buffer to land in; vLLM would skip it"
+            p.weight_loader(p, t[k], k, shard_id=sid, expert_id=int(e))
+        after = {n: (p.data_ptr(), tuple(p.shape)) for n, p in params.items()}
+        assert after == before, {n: (before[n], after[n]) for n in before if before[n] != after[n]}
+
+        # The buffers hold the checkpoint: w13 = [gate; up] per expert, w2 = down.
+        def g(e, leaf, buf):
+            return t[f"{prefix}.{e}.{leaf}.{buf}"]
+        for buf in ("trellis_packed", "trellis_packed2", "SU"):
+            if f"{prefix}.0.w1.{buf}" in t:
+                want = torch.stack([torch.cat([g(e, "w1", buf), g(e, "w3", buf)]) for e in range(E)])
+                assert torch.equal(params[f"w13_{buf}"].data, want), (li, "w13", buf)
+            if f"{prefix}.0.w2.{buf}" in t:
+                want = torch.stack([g(e, "w2", buf) for e in range(E)])
+                assert torch.equal(params[f"w2_{buf}"].data, want), (li, "w2", buf)
+        for pfx, leaf in (("w13", "w1"), ("w2", "w2")):
+            assert torch.equal(params[f"{pfx}_SV"].data, g(0, leaf, "SV")), (li, pfx, "SV")
+            for buf in ("Wscale", "inv_resid_scale2"):
+                if f"{prefix}.0.{leaf}.{buf}" in t:
+                    want = torch.stack([g(e, leaf, buf).reshape(()) for e in range(E)])
+                    assert torch.equal(params[f"{pfx}_{buf}"].data, want), (li, pfx, buf)
+
+        m._process_trellis(layer)
+        meta = layer._glq_trellis_moe_meta
+        assert (meta["w13"]["has_s2"], meta["w2"]["has_s2"]) == (b13 >= 5, b2 >= 5), li
+
+
+@pytest.mark.slow
+def test_the_serving_splice_takes_each_sublayer_whole_from_one_source(runs, tmp_path):
+    """`benchmarks/_splice_trellis_sources.py` builds the test-only mixed checkpoint the
+    full-scale serving check runs on. Every sublayer must come whole from the source its rate
+    names (packed stages, SU, SV, Wscale and residual scale together), the rest must be the
+    shared non-quantized tensors, and the config must carry the map and its weighted mean."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "benchmarks",
+                        "_splice_trellis_sources.py")
+    spec = importlib.util.spec_from_file_location("_splice_trellis_sources", path)
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    out = str(tmp_path / "spliced")
+    assert sp.main(["--low", runs["u4"], "--high", runs["u5"], "--out", out]) == 0
+
+    bmap = _qcfg(out)["layer_bpw"]
+    assert set(bmap) == set(_qcfg(runs["u4"])["layer_bpw"]) and set(bmap.values()) == {4, 5}
+    for li, (b13, b2) in ((1, (4, 5)), (2, (5, 4)), (3, (4, 5))):    # odd/even alternate
+        c = f"model.layers.{li}.feed_forward.experts"
+        assert {bmap[f"{c}.{e}.{leaf}"] for e in range(4) for leaf in ("w1", "w3")} == {b13}
+        assert {bmap[f"{c}.{e}.w2"] for e in range(4)} == {b2}
+
+    got, src = _tensors(out), {4: _tensors(runs["u4"]), 5: _tensors(runs["u5"])}
+    owned = set()
+    for p, r in bmap.items():
+        want = sorted(k for k in src[r] if k.rsplit(".", 1)[0] == p)
+        assert want and want == sorted(k for k in got if k.rsplit(".", 1)[0] == p), p
+        for k in want:
+            assert torch.equal(got[k], src[r][k]), k
+        owned.update(want)
+    rest = sorted(set(got) - owned)
+    assert rest and rest == sorted(k for k in src[4] if k.rsplit(".", 1)[0] not in bmap)
+    for k in rest:
+        assert torch.equal(got[k], src[4][k]), k
+
+    n = {p: got[f"{p}.SU"].numel() * got[f"{p}.SV"].numel() for p in bmap}
+    assert _qcfg(out)["bpw"] == round(sum(bmap[p] * n[p] for p in n) / sum(n.values()), 2)

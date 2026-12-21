@@ -91,6 +91,70 @@ def trellis_moe_shapes(num_experts: int, hidden_size: int, inter: int,
     return out
 
 
+#: Stored expert leaf names by the projection vLLM loads them into. w13 stacks gate and up
+#: (or holds up alone on a non-gated layer); LFM2-MoE spells them w1/w3/w2.
+_W13_LEAVES = frozenset({"gate_proj", "up_proj", "w1", "w3", "gate_up_proj"})
+_W2_LEAVES = frozenset({"down_proj", "w2"})
+
+
+def container_rates(layer_bpw: dict) -> dict[str, dict[str, dict[int, list[str]]]]:
+    """``{container: {leaf: {rate: [expert ids]}}}`` for every ``<container>.<id>.<leaf>`` key.
+
+    `layer_bpw` lists routed experts one entry per expert per projection and never names the
+    container, which is what vLLM asks about. Keys whose next-to-last segment is not an index
+    are not expert keys and are skipped; a ``<x>.layers.<i>.<leaf>`` key does parse (as
+    container ``<x>.layers``), and `moe_projection_rates` ignores its non-expert leaves.
+    """
+    out: dict[str, dict[str, dict[int, list[str]]]] = {}
+    for key, rate in layer_bpw.items():
+        p = key.split(".")
+        if len(p) < 3 or not p[-2].isdigit():
+            continue
+        leaf_rates = out.setdefault(".".join(p[:-2]), {}).setdefault(p[-1], {})
+        leaf_rates.setdefault(int(rate), []).append(p[-2])
+    for leaves in out.values():
+        for by_rate in leaves.values():
+            for ids in by_rate.values():
+                ids.sort(key=int)
+    return out
+
+
+def _rates_text(by_rate: dict[int, list[str]], keep: int = 6) -> str:
+    parts = []
+    for r in sorted(by_rate):
+        ids = by_rate[r]
+        shown = ids[:keep] + ([f"... {len(ids) - keep} more"] if len(ids) > keep else [])
+        parts.append(f"{r}: {shown!r}")
+    return "{" + ", ".join(parts) + "}"
+
+
+def moe_projection_rates(entries: dict[str, dict[int, list[str]]],
+                         where: str = "GLQ MoE") -> tuple[int | None, int | None]:
+    """``(w13, w2)`` rates of one container's experts (an entry of `container_rates`).
+
+    None for a projection with no stored leaf. The fused op reads one rate per projection off
+    the buffer shapes, and vLLM stacks every expert (and gate with up) into one buffer, so a
+    projection whose experts disagree cannot be served: raise, naming the experts per rate.
+    """
+    rates: list[int | None] = []
+    for proj, names in (("w13", _W13_LEAVES), ("w2", _W2_LEAVES)):
+        present = [leaf for leaf in entries if leaf in names]
+        by_rate: dict[int, list[str]] = {}
+        for leaf in present:
+            for r, ids in entries[leaf].items():
+                by_rate.setdefault(int(r), []).extend(
+                    ids if len(present) == 1 else [f"{i}.{leaf}" for i in ids])
+        if len(by_rate) > 1:
+            raise ValueError(
+                f"{where}: experts of {proj} are stored at rates {_rates_text(by_rate)}. The "
+                f"fused MoE op takes one rate per projection per layer (vLLM stacks every "
+                f"expert{', gate with up,' if proj == 'w13' else ''} into one buffer), so "
+                f"this layer cannot be served. Quantize with one rate per projection per "
+                f"layer, as the quantizer's validate_trellis_bpw_map requires.")
+        rates.append(next(iter(by_rate)) if by_rate else None)
+    return rates[0], rates[1]
+
+
 def _itemsize(key: str) -> int:
     """Bytes per element for a registered buffer name like ``w13_trellis_packed2``."""
     leaf = key.split("_", 1)[1]

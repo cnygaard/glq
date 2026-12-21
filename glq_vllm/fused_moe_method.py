@@ -322,8 +322,19 @@ class GLQFusedMoEMethod(FusedMoEMethodBase):
         """
         from .moe_shapes import trellis_moe_shapes
 
-        bpw = int(float(getattr(self.quant_config, 'bpw', 4)))
-        shapes = trellis_moe_shapes(num_experts, hidden_size, inter, w13_out, bpw)
+        # Each projection at the layer's own rate. A mixed map's config.json `bpw` is the
+        # parameter-weighted mean (4.62 -> int 4), so sizing from it would give a 5 bpw w13
+        # no stage-2 buffer and a 3 bpw w2 a 4 bpw one. The global rate stays the fallback:
+        # a uniform map resolves to it anyway, and a config without the lookup (or a method
+        # built without a prefix) keeps today's sizing.
+        bpw = w2_bpw = int(float(getattr(self.quant_config, 'bpw', 4)))
+        lookup = getattr(self.quant_config, "moe_trellis_rates", None)
+        prefix = getattr(self, "prefix", None)
+        rates = lookup(prefix) if callable(lookup) and prefix else None
+        if rates is not None:
+            bpw = rates[0] if rates[0] is not None else bpw
+            w2_bpw = rates[1] if rates[1] is not None else w2_bpw
+        shapes = trellis_moe_shapes(num_experts, hidden_size, inter, w13_out, bpw, w2_bpw)
 
         layer.glq_num_experts = num_experts
         layer.glq_hidden_size = hidden_size
@@ -331,7 +342,8 @@ class GLQFusedMoEMethod(FusedMoEMethodBase):
         layer.glq_w13_out = w13_out
         layer.glq_is_gated = is_gated
         layer.glq_is_trellis = True
-        layer.glq_bpw = bpw
+        layer.glq_bpw = bpw                  # w13 (gate/up)
+        layer.glq_w2_bpw = w2_bpw            # w2 (down)
         # trellis never pads: m_pad/n_pad ARE the true dims (block-diagonal RHT).
         layer.glq_m_pad_w13, layer.glq_n_pad_w13 = w13_out, hidden_size
         layer.glq_m_pad_w2, layer.glq_n_pad_w2 = hidden_size, inter
@@ -365,10 +377,15 @@ class GLQFusedMoEMethod(FusedMoEMethodBase):
         from glq.trellis import trellis_rvq_recipe
 
         dev = layer.w13_trellis_packed.device
-        want_s2 = len(trellis_rvq_recipe(int(layer.glq_bpw))) > 1
+        # Per projection: under a mixed map w13 and w2 of one layer can sit on opposite sides
+        # of the 4/5 bpw stage boundary.
+        rate = {"w13": int(layer.glq_bpw),
+                "w2": int(getattr(layer, "glq_w2_bpw", layer.glq_bpw))}
 
         meta = {}
         for pfx in ("w13", "w2"):
+            bpw = rate[pfx]
+            want_s2 = len(trellis_rvq_recipe(bpw)) > 1
             packed2 = getattr(layer, f"{pfx}_trellis_packed2")
             has_s2 = packed2.numel() > getattr(layer, "glq_num_experts")   # > sentinel
             n_pad = getattr(layer, f"glq_n_pad_{pfx}")
@@ -387,19 +404,19 @@ class GLQFusedMoEMethod(FusedMoEMethodBase):
             }
             if want_s2 and not has_s2:
                 raise RuntimeError(
-                    f"GLQ trellis {layer.glq_bpw} bpw MoE {pfx}: trellis_packed2 is missing, "
+                    f"GLQ trellis {bpw} bpw MoE {pfx}: trellis_packed2 is missing, "
                     "so the residual stage would be dropped and every expert would serve "
                     "4 bpw quality. Re-export with a glq that writes stacked-RVQ storage.")
             if not want_s2 and has_s2:
                 raise RuntimeError(
-                    f"GLQ trellis {layer.glq_bpw} bpw MoE {pfx}: the checkpoint carries a "
-                    "trellis_packed2 the recipe has no stage for — quantization_config bpw "
-                    "and the stored stage layout disagree.")
+                    f"GLQ trellis {bpw} bpw MoE {pfx}: the checkpoint carries a "
+                    "trellis_packed2 the recipe has no stage for — quantization_config's "
+                    "rate for this projection and the stored stage layout disagree.")
             if has_s2:
                 irs = getattr(layer, f"{pfx}_inv_resid_scale2")
                 if float(irs.abs().max().item()) == 0.0:
                     raise RuntimeError(
-                        f"GLQ trellis {layer.glq_bpw} bpw MoE {pfx}: trellis_packed2 is "
+                        f"GLQ trellis {bpw} bpw MoE {pfx}: trellis_packed2 is "
                         "present but every inv_resid_scale2 is 0.0 — the residual would "
                         "decode to nothing. The checkpoint is half-written.")
         layer._glq_trellis_moe_meta = meta
@@ -540,7 +557,8 @@ class GLQFusedMoEMethod(FusedMoEMethodBase):
         d = arena_decision_from_env(
             _os.environ, n_layers=n_moe, n_experts=layer.glq_num_experts, top_k=top_k,
             hidden_size=layer.glq_hidden_size, inter=layer.glq_intermediate_size,
-            w13_out=layer.glq_w13_out, bpw=layer.glq_bpw, offloaded_bytes=offloaded)
+            w13_out=layer.glq_w13_out, bpw=layer.glq_bpw,
+            w2_bpw=getattr(layer, 'glq_w2_bpw', None), offloaded_bytes=offloaded)
         print(f"glq[{self.prefix}]: {d.reason}", flush=True)
         if not d.enabled:
             return None
