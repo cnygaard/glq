@@ -255,6 +255,30 @@ class GLQvLLMConfig(QuantizationConfig):
         forms |= _backbone_forms(prefix)
         return forms
 
+    def moe_trellis_rates(self, prefix: str) -> tuple[int | None, int | None] | None:
+        """``(w13, w2)`` rates of the experts container ``prefix``, or None if not listed.
+
+        A mixed trellis map gives each MoE layer, and within a layer gate/up and down, its own
+        rate, while config.json's top-level ``bpw`` is the parameter-weighted mean. The fused
+        op reads each projection's rate off its buffer shapes, so the registration must take
+        the layer's own rates: sized from the mean, a 5-bpw w13 would get no stage-2 buffer
+        and a 3-bpw w2 a 4-bpw one. Experts of one projection at two rates raise, naming the
+        layer. Built on first use: shell and e8p checkpoints never ask.
+        """
+        from .moe_shapes import container_rates, moe_projection_rates
+        if getattr(self, "_moe_rates", None) is None:
+            self._moe_rates = container_rates(self.layer_bpw)
+        merged: dict[str, dict[int, list[str]]] = {}
+        for f in self._moe_forms(prefix):
+            for leaf, by_rate in self._moe_rates.get(f, {}).items():
+                dst = merged.setdefault(leaf, {})
+                for r, ids in by_rate.items():
+                    dst.setdefault(r, []).extend(ids)
+        if not merged:
+            return None
+        rates = moe_projection_rates(merged, where=f"GLQ MoE {prefix}")
+        return None if rates == (None, None) else rates
+
     def _check_expert_names(self, layer, prefix: str) -> None:
         """Refuse a container whose stored expert names the layer will not load.
 

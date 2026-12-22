@@ -94,8 +94,12 @@ def _parse_budget(budget: str) -> float | None:
 def arena_decision(*, budget: str, offloaded_bytes: int, n_layers: int, n_experts: int,
                    top_k: int, hidden_size: int, inter: int, w13_out: int, bpw: int,
                    max_tokens: int = DEFAULT_MAX_TOKENS,
-                   min_tokens: int = 1) -> ArenaDecision:
+                   min_tokens: int = 1, w2_bpw: int | None = None) -> ArenaDecision:
     """Decide whether this layer gets an arena, and how many slots.
+
+    ``bpw`` is the layer's w13 rate and ``w2_bpw`` its w2 rate (None = ``bpw``): a mixed
+    trellis map prices each layer's slot at its own rates. The budget still splits evenly
+    across ``n_layers``, so a higher-rate layer gets fewer slots.
 
     Refuses — with a reason — when:
 
@@ -123,12 +127,14 @@ def arena_decision(*, budget: str, offloaded_bytes: int, n_layers: int, n_expert
                 f"there is no PCIe traffic for an arena to remove; it would just be a "
                 f"second copy of resident weights. Expert arena disabled."))
 
-    per = bytes_per_slot(hidden_size=hidden_size, inter=inter, w13_out=w13_out, bpw=bpw)
+    per = bytes_per_slot(hidden_size=hidden_size, inter=inter, w13_out=w13_out, bpw=bpw,
+                         w2_bpw=w2_bpw)
     # Size first with no cap demanded, then derive the cap from what the budget bought. Asking
     # `slots_for_budget` to enforce `max_tokens` here would make a too-small budget a refusal
     # instead of a narrower arena.
     slots = slots_for_budget(int(gib * 1024**3), n_layers=n_layers, hidden_size=hidden_size,
-                             inter=inter, w13_out=w13_out, bpw=bpw, n_experts=n_experts)
+                             inter=inter, w13_out=w13_out, bpw=bpw, n_experts=n_experts,
+                             w2_bpw=w2_bpw)
     cap = min(int(max_tokens), slots // max(int(top_k), 1))
     floor = max(1, int(min_tokens))
     if cap < floor:
@@ -174,12 +180,13 @@ def arena_decision_from_env(env, **kw) -> ArenaDecision:
 
 
 def arena_buffer_shapes(decision: ArenaDecision, *, hidden_size: int, inter: int,
-                        w13_out: int, bpw: int) -> dict[str, tuple[int, ...]]:
+                        w13_out: int, bpw: int,
+                        w2_bpw: int | None = None) -> dict[str, tuple[int, ...]]:
     """Device buffers to allocate for one layer's arena. Empty when disabled."""
     if not decision.enabled:
         return {}
     return arena_shapes(decision.slots, hidden_size=hidden_size, inter=inter,
-                        w13_out=w13_out, bpw=bpw)
+                        w13_out=w13_out, bpw=bpw, w2_bpw=w2_bpw)
 
 
 # ---------------------------------------------------------------------------

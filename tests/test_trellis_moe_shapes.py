@@ -73,3 +73,99 @@ def test_gate_up_halves_are_32_row_aligned():
 def test_dims_must_be_tileable():
     with pytest.raises(ValueError, match="16"):
         trellis_moe_shapes(num_experts=2, hidden_size=250, inter=128, w13_out=256, bpw=4)
+
+
+# ---- a mixed-bpw map: gate/up (w13) and down (w2) of one layer at their own rates ----
+
+@pytest.mark.parametrize("b13,b2", [(5, 4), (4, 6), (3, 5), (6, 6)])
+def test_w13_and_w2_take_their_own_rates(b13, b2):
+    s = trellis_moe_shapes(num_experts=4, hidden_size=512, inter=256, w13_out=512,
+                           bpw=b13, w2_bpw=b2)
+    for pfx, b in (("w13", b13), ("w2", b2)):
+        want = trellis_moe_shapes(num_experts=4, hidden_size=512, inter=256, w13_out=512,
+                                  bpw=b)
+        for leaf in ("trellis_packed", "trellis_packed2", "SU", "SV", "Wscale",
+                     "inv_resid_scale2"):
+            assert s[f"{pfx}_{leaf}"] == want[f"{pfx}_{leaf}"], (pfx, leaf)
+
+
+def test_an_arena_slot_is_sized_per_projection():
+    from glq_vllm.moe_shapes import arena_shapes, bytes_per_slot
+    dims = dict(hidden_size=512, inter=256, w13_out=512)
+    a = arena_shapes(3, bpw=5, w2_bpw=4, **dims)
+    assert a["w13_trellis_packed2"][-1] == 16 * 1 and a["w2_trellis_packed2"] == (3, 1, 1)
+    mixed = bytes_per_slot(bpw=5, w2_bpw=4, **dims)
+    five, four = bytes_per_slot(bpw=5, **dims), bytes_per_slot(bpw=4, **dims)
+    assert four < mixed < five
+    # exactly five's w13 bytes plus four's w2 bytes
+    w13 = lambda b: sum(v for k, v in _slot_bytes(b, dims).items() if k.startswith("w13"))
+    w2 = lambda b: sum(v for k, v in _slot_bytes(b, dims).items() if k.startswith("w2"))
+    assert mixed == w13(5) + w2(4)
+
+
+def _slot_bytes(bpw, dims):
+    from glq_vllm.moe_shapes import _itemsize, arena_shapes
+    import math
+    return {k: math.prod(v) * _itemsize(k) for k, v in arena_shapes(1, bpw=bpw, **dims).items()}
+
+
+# ---- rates per MoE container, read off a layer_bpw map (pure; glq.chat uses these too) ----
+
+def _gated(container, rates, n=3, leaves=("gate_proj", "up_proj", "down_proj")):
+    """`rates` = (w13, w2); `leaves` = the stored expert names, gate/up first."""
+    *w13_leaves, w2_leaf = leaves
+    out = {}
+    for e in range(n):
+        for leaf in w13_leaves:
+            out[f"{container}.{e}.{leaf}"] = rates[0]
+        out[f"{container}.{e}.{w2_leaf}"] = rates[1]
+    return out
+
+
+def test_container_rates_groups_expert_keys_by_container_and_leaf():
+    from glq_vllm.moe_shapes import container_rates
+    lb = {"model.layers.0.self_attn.q_proj": 4,
+          **_gated("model.layers.1.mlp.experts", (5, 3), n=2)}
+    got = container_rates(lb)
+    assert set(got) == {"model.layers.1.mlp.experts"}
+    assert got["model.layers.1.mlp.experts"] == {
+        "gate_proj": {5: ["0", "1"]}, "up_proj": {5: ["0", "1"]}, "down_proj": {3: ["0", "1"]}}
+
+
+@pytest.mark.parametrize("leaves,rates", [
+    (("gate_proj", "up_proj", "down_proj"), (5, 3)),        # most models
+    (("w1", "w3", "w2"), (6, 4)),                          # LFM2-MoE
+    (("up_proj", "down_proj"), (4, 6)),                    # NemotronH: not gated
+])
+def test_projection_rates_read_w13_and_w2_from_every_leaf_spelling(leaves, rates):
+    from glq_vllm.moe_shapes import container_rates, moe_projection_rates
+    c = "model.layers.1.mlp.experts"
+    entries = container_rates(_gated(c, rates, leaves=leaves))[c]
+    assert moe_projection_rates(entries) == rates
+
+
+def test_experts_of_one_projection_at_two_rates_are_refused_naming_both():
+    from glq_vllm.moe_shapes import container_rates, moe_projection_rates
+    c = "model.layers.1.mlp.experts"
+    lb = _gated(c, (5, 3))
+    lb[f"{c}.2.down_proj"] = 4
+    with pytest.raises(ValueError, match=r"layer X.*w2.*\{3: \['0', '1'\], 4: \['2'\]\}"):
+        moe_projection_rates(container_rates(lb)[c], where="layer X")
+
+
+def test_gate_and_up_at_different_rates_are_refused_as_w13():
+    """vLLM stacks gate and up into one w13 buffer, so they cannot differ either."""
+    from glq_vllm.moe_shapes import container_rates, moe_projection_rates
+    c = "model.layers.1.mlp.experts"
+    lb = _gated(c, (5, 3))
+    lb.update({f"{c}.{e}.up_proj": 4 for e in range(3)})
+    with pytest.raises(ValueError, match=r"w13"):
+        moe_projection_rates(container_rates(lb)[c])
+
+
+def test_leaves_outside_the_expert_names_do_not_count():
+    """`<x>.layers.<i>.<leaf>` also parses as a container (`<x>.layers`); it holds no expert
+    leaf, so it gives no rates rather than a conflict."""
+    from glq_vllm.moe_shapes import container_rates, moe_projection_rates
+    lb = {"mtp.layers.0.eh_proj": 4, "mtp.layers.1.eh_proj": 6}
+    assert moe_projection_rates(container_rates(lb)["mtp.layers"]) == (None, None)
