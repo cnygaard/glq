@@ -398,6 +398,30 @@ def _map_rate(bpw_map: dict, virtual_prefix: str, stored_prefixes, missing=2) ->
     return next(iter(rates.values()))
 
 
+def _artifact_padded_weights(arts: dict) -> int:
+    """Padded weight count (m_pad * n_pad) for a quantized sublayer's artifact dict.
+
+    Codebook-aware: the shell codebook stores int16 ``Qidxs`` of shape
+    ``(m_pad, n_pad//8)`` (one group index per 8 weights), so the padded weight
+    count is ``s0 * s1 * 8``. The e8p codebook stores int64 TC-packed
+    ``Qidxs_e8p`` of shape ``(m_pad//16, n_pad//64, 8, 4)``, so the count is
+    ``s0*16 * s1*64``. Every quantized entry carries exactly one of the two keys
+    (the e8p PLE embedding edge case is handled upstream), so this resolves any
+    mix of shell + e8p layers — e.g. a mixed-bpw e8p run whose PLE embedding is
+    shell — without assuming a single codebook.
+    """
+    qt = arts.get('trellis_packed')
+    if qt is not None:
+        # packed [(m//16)*(n//16), ceil(256*K/16)==16K]; padded weights m*n == numel*16/K.
+        K = max(qt.shape[1] // 16, 1)
+        return int(qt.numel() * 16 // K)
+    qe = arts.get('Qidxs_e8p')
+    if qe is not None:
+        return qe.shape[0] * 16 * qe.shape[1] * 64
+    q = arts['Qidxs']
+    return q.shape[0] * q.shape[1] * 8
+
+
 #: Sibling linears the vLLM plugin merges into one layer (``glq_vllm.config._MERGE_MAP``; a
 #: test pins the two together). A merged trellis layer has one K, so a map gives them one rate.
 _TRELLIS_TIED_LEAVES = (frozenset({"q_proj", "k_proj", "v_proj"}),
@@ -483,30 +507,6 @@ def _trellis_artifact_bpw(arts: dict):
         return None
     p2 = arts.get('trellis_packed2')
     return int(p1.shape[1]) // 16 + (int(p2.shape[1]) // 16 if p2 is not None else 0)
-
-
-def _artifact_padded_weights(arts: dict) -> int:
-    """Padded weight count (m_pad * n_pad) for a quantized sublayer's artifact dict.
-
-    Codebook-aware: the shell codebook stores int16 ``Qidxs`` of shape
-    ``(m_pad, n_pad//8)`` (one group index per 8 weights), so the padded weight
-    count is ``s0 * s1 * 8``. The e8p codebook stores int64 TC-packed
-    ``Qidxs_e8p`` of shape ``(m_pad//16, n_pad//64, 8, 4)``, so the count is
-    ``s0*16 * s1*64``. Every quantized entry carries exactly one of the two keys
-    (the e8p PLE embedding edge case is handled upstream), so this resolves any
-    mix of shell + e8p layers — e.g. a mixed-bpw e8p run whose PLE embedding is
-    shell — without assuming a single codebook.
-    """
-    qt = arts.get('trellis_packed')
-    if qt is not None:
-        # packed [(m//16)*(n//16), ceil(256*K/16)==16K]; padded weights m*n == numel*16/K.
-        K = max(qt.shape[1] // 16, 1)
-        return int(qt.numel() * 16 // K)
-    qe = arts.get('Qidxs_e8p')
-    if qe is not None:
-        return qe.shape[0] * 16 * qe.shape[1] * 64
-    q = arts['Qidxs']
-    return q.shape[0] * q.shape[1] * 8
 
 
 def _e8p_stage_is_e81b(bpw):

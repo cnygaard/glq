@@ -15,8 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 def _helper():
     """Import just the classifier: glq.quantize_model pulls the whole quantize stack."""
-    src = open(os.path.join(os.path.dirname(__file__), "..",
-                            "glq", "quantize_model.py")).read()
+    with open(os.path.join(os.path.dirname(__file__), "..", "glq", "quantize_model.py")) as f:
+        src = f.read()
     # From the constants, not from the def: `_offloadable_bytes` calls `_is_nontext`, which
     # sits above it with the segment tables it reads.
     i = src.index("#: First path segment of a head")
